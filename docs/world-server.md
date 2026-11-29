@@ -300,15 +300,22 @@ point, y and yaw flipped to ROS's frame and 0.3 m up):
 | town | options | result | not run, and why |
 |---|---|---|---|
 | Town01 | none | 42 passed | the slope check (no `--slope`) |
-| Town02 | `--tracked -7.53,-142.19,0.80,-90.0` | 40 passed | the slope check (no `--slope`); the two lamp checks (no signal table) |
-| Town03 | `--slope 151.36,182.78,0.60,-91.0,-3.29 --tracked -6.45,79.06,0.58,-92.0` | 41 passed | the two lamp checks (no signal table) |
-| Town05 | `--tracked -95.24,88.04,0.60,-0.1` | 40 passed | the slope check (no `--slope`); the two lamp checks (no signal table) |
+| Town02 | `--tracked -7.53,-142.19,0.80,-90.0` | 42 passed | the slope check (no `--slope`) |
+| Town03 | `--slope 151.36,182.78,0.60,-91.0,-3.29 --tracked -6.45,79.06,0.58,-92.0` | 41 passed | the two lamp checks (the published map has no `traffic_lights.yaml`) |
+| Town05 | `--tracked -95.24,88.04,0.60,-0.1` | 40 passed | the slope check (no `--slope`); the two lamp checks (the published map has no `traffic_lights.yaml`) |
 
 Every town also skips the autopilot check (it needs a road; the scenario suite checks it), and
-every run had 0 failed. The lamp checks need `--map` to name a map directory with
-`traffic_lights.yaml`: Town01's map directory has one; the Town02, Town03 and Town05 runs named
-an empty directory of the town's name, from which CARLA loads the town and no signal table
-comes. With such a map directory they would add the two lamp checks.
+every run had 0 failed. The lamp checks' signal table is the map directory's
+`carla/traffic_lights.yaml`. The Town01 and Town02 runs named the town's directory of the
+published CARLA towns Autoware maps dataset (2026-11-14), which has one (lamp 362 and lamp 479,
+each red then green). That dataset has none for Town03 or Town05, so their lamp checks cannot run
+from published data; their runs named an empty directory of the town's name, from which CARLA
+loads the town.
+
+On Isaac Sim 6.2 (scensim_isaac_world 5d9ff1c6), Town01 with no options: 41 passed, 0 failed
+(lamp 362 red then green; the tracked body by `TRACKED_MOTION`); not run: the slope check and
+weather (no `WEATHER`). The checker needs the stack's host settings in its own environment,
+`SCENSIM_CARLA_USD` here, since it reads the map's `isaac/world.yaml`.
 
 Town03's map origin is not open for the ego either, so it needs `--slope` too. Give each
 option's value as its own argument (`--tracked -6.45,...`, not `--tracked=-6.45,...`).
