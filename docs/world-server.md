@@ -272,6 +272,7 @@ It also holds the `Apply`'s drives for its `step` itself.
 
 ```bash
 scensim_world_check conformance <endpoint> [--map <lanelet2_map.osm or map dir>] [--slope X,Y,Z,YAW_DEG,PITCH_DEG]
+    [--tracked X,Y,Z,YAW_DEG]
 scensim_world_check hello <endpoint> [--wait SECONDS] [--quiet]
 scensim_world_check rtt <endpoint> [--n 2000] [--gap-us 0]
 ```
@@ -288,7 +289,29 @@ an ament_cargo package. The endpoint is the server's ZMQ address, such as
   it, and exits 0 when none failed. It moves bodies in the world: run it between scenarios,
   never during one (a server that already has an owner is refused before any check).
   `--map` is the map to load (a CARLA town needs one); without it the server loads its
-  default world (`LoadWorld.world` empty).
+  default world (`LoadWorld.world` empty). `--tracked` puts the tracked-motion check's body on
+  a known open lane of the map (world frame, m, and its heading, deg) and drives it along that
+  heading; without it the body starts at (60, 0, 0.5) from the map origin, yaw 0, which is
+  open road on Town01 only (scensim issue 209). A failed spawn names the spot and the option.
+
+Known-good options per town (CARLA 0.9.16, 2026-11-29; `--tracked` is each town's CARLA spawn
+point, y and yaw flipped to ROS's frame and 0.3 m up):
+
+| town | options | result | not run, and why |
+|---|---|---|---|
+| Town01 | none | 42 passed | the slope check (no `--slope`) |
+| Town02 | `--tracked -7.53,-142.19,0.80,-90.0` | 40 passed | the slope check (no `--slope`); the two lamp checks (no signal table) |
+| Town03 | `--slope 151.36,182.78,0.60,-91.0,-3.29 --tracked -6.45,79.06,0.58,-92.0` | 41 passed | the two lamp checks (no signal table) |
+| Town05 | `--tracked -95.24,88.04,0.60,-0.1` | 40 passed | the slope check (no `--slope`); the two lamp checks (no signal table) |
+
+Every town also skips the autopilot check (it needs a road; the scenario suite checks it), and
+every run had 0 failed. The lamp checks need `--map` to name a map directory with
+`traffic_lights.yaml`: Town01's map directory has one; the Town02, Town03 and Town05 runs named
+an empty directory of the town's name, from which CARLA loads the town and no signal table
+comes. With such a map directory they would add the two lamp checks.
+
+Town03's map origin is not open for the ego either, so it needs `--slope` too. Give each
+option's value as its own argument (`--tracked -6.45,...`, not `--tracked=-6.45,...`).
 
 The checks, in order. Each prints `PASS`, `FAIL` or `skip`; the last line is
 `<n> passed, <m> failed`.
@@ -316,7 +339,7 @@ The checks, in order. Each prints `PASS`, `FAIL` or `skip`; the last line is
 | an ego given a start speed (four checks per speed) | with `INITIAL_SPEED`, for 5 and 10 m/s, on a fresh ego where the check's ego was (on `--slope`'s slope when given): one frame after the spawn (SSv2's first update), then `SetInitialSpeed`, then 40 frames (2 s) before SSv2's NPC logic starts, over the last 5 of which (the body settled from its spawn) it is at rest (0.05 m/s at most) and its pose holds within 1 cm; on the start frame it is at the speed, less the grade's share over that frame, within 0.05 m/s and 2 deg of its heading; a second `SetInitialSpeed` is refused after the start; after 1 s with no command it is between v - G - 0.2 and v - G + 0.05 m/s, G the grade's share summed frame by frame from the body's own pitch (below) |
 | a kinematic body takes no initial speed | with `INITIAL_SPEED`: `SetInitialSpeed` for a `KINEMATIC` vehicle is refused, naming its motion |
 | despawning an unknown handle is refused | `Despawn` of handle 999999 is refused |
-| a tracked body follows at 5 m/s | with `TRACKS_TARGETS` or `TRACKED_MOTION`: a `TRACKED` vehicle at (60, 0, 0.5) is driven for 20 frames at 5 m/s (by pose and `ssv2_twist`, or by `twist`) and moves more than 2.5 m; under `TRACKS_TARGETS` the 20th `ApplyReply` has a `TrackingSample` for it. Skipped otherwise |
+| a tracked body follows at 5 m/s | with `TRACKS_TARGETS` or `TRACKED_MOTION`: a `TRACKED` vehicle at `--tracked`'s spot (default (60, 0, 0.5), yaw 0) is driven for 20 frames at 5 m/s along its heading (by pose and `ssv2_twist`, or by `twist`) and moves more than 2.5 m along it; under `TRACKS_TARGETS` the 20th `ApplyReply` has a `TrackingSample` for it. Skipped otherwise |
 | signal colours are taken / signals are refused without SIGNALS | with `SIGNALS`, an empty `SetSignals` succeeds; without, it is refused |
 | the weather is set and read back by parameter | with `WEATHER`: `GetWeather` succeeds with at least one parameter; the check takes the first name in sorted order, sets it alone (`use_parameters: true`) to its value + 1, reads it back within 1e-3 x max(1, abs(value)), then sets all the original parameters back. Skipped otherwise |
 | road condition (three checks) | with `ROAD_CONDITION`: friction 0.7 `wetWithPuddles` is taken; a property `scensim.zone.scensim_check_no_such_zone.class` is refused with the zone's id in the error; friction 1 `dry` is taken. Skipped otherwise |

@@ -3,7 +3,7 @@
 //!
 //!     scensim_world_check hello <endpoint> [--wait SECONDS] [--quiet]
 //!     scensim_world_check conformance <endpoint> [--map <lanelet2_map.osm or map dir>]
-//!         [--slope X,Y,Z,YAW_DEG,PITCH_DEG]
+//!         [--slope X,Y,Z,YAW_DEG,PITCH_DEG] [--tracked X,Y,Z,YAW_DEG]
 //!     scensim_world_check rtt <endpoint> [--n 2000] [--gap-us 0]
 //!
 //! `hello`: one probe `Hello` (changes nothing on the server: no ownership, no lease). Exit 0
@@ -27,6 +27,10 @@
 //! its heading and the road's pitch along it, deg, ROS's sense: facing uphill is negative)
 //! and lets it settle under the simulator's own gravity for 3 s: its read-back pitch must
 //! have the road's sign and be within 3 deg of it. Only the world's geometry decides that.
+//!
+//! `--tracked` puts the tracked-motion case's body on a known open lane (world frame, m, and its
+//! heading, deg), driven along that heading; without it the body starts at (60, 0, 0.5) from the
+//! map origin, open road on Town01 but not on every map (scensim issue 209).
 //!
 //! `rtt`: the round trip of a probe `Hello`, N times: the protocol's own cost per request on
 //! this host (p50, p95, max), changing nothing on the server. `--gap-us`: a pause before
@@ -55,7 +59,7 @@ fn usage() -> ExitCode {
     eprintln!(
         "usage: scensim_world_check hello <endpoint> [--wait SECONDS] [--quiet]\n       \
          scensim_world_check conformance <endpoint> [--map <lanelet2 map>] \
-         [--slope X,Y,Z,YAW_DEG,PITCH_DEG]\n       \
+         [--slope X,Y,Z,YAW_DEG,PITCH_DEG] [--tracked X,Y,Z,YAW_DEG]\n       \
          scensim_world_check rtt <endpoint> [--n N] [--gap-us US]"
     );
     ExitCode::from(2)
@@ -88,7 +92,18 @@ fn main() -> ExitCode {
                 Some(Ok(v)) if v.len() == 5 => Some([v[0], v[1], v[2], v[3], v[4]]),
                 Some(_) => return usage(),
             };
-            conformance(endpoint, opt("--map"), slope)
+            let tracked = match opt("--tracked").map(|v| parse_numbers(&v, 4)) {
+                None => TrackedSpot::default(),
+                Some(Some(v)) => TrackedSpot {
+                    x: v[0],
+                    y: v[1],
+                    z: v[2],
+                    yaw_deg: v[3],
+                    given: true,
+                },
+                Some(None) => return usage(),
+            };
+            conformance(endpoint, opt("--map"), slope, tracked)
         }
         "rtt" => rtt(
             endpoint,
@@ -455,15 +470,94 @@ fn one_step(c: &mut Client) -> Result<wire::StepReply, String> {
 }
 
 fn state_x(s: &wire::StepReply, handle: u32) -> Option<f64> {
+    state_xy(s, handle).map(|(x, _)| x)
+}
+
+/// A pose at (x, y, z), level, heading `yaw_deg` (world frame).
+fn yawed(x: f64, y: f64, z: f64, yaw_deg: f64) -> wire::Pose {
+    let (qx, qy, qz, qw) =
+        coordinate_conversion::euler_to_quaternion(0.0, 0.0, yaw_deg.to_radians());
+    let mut p = pose(x, y, z);
+    p.orientation = Some(wire::Quat {
+        x: qx,
+        y: qy,
+        z: qz,
+        w: qw,
+    });
+    p
+}
+
+fn state_xy(s: &wire::StepReply, handle: u32) -> Option<(f64, f64)> {
     s.states
         .iter()
         .find(|e| e.handle == handle)
         .and_then(|e| e.pose.as_ref())
         .and_then(|p| p.position)
-        .map(|p| p.x)
+        .map(|p| (p.x, p.y))
 }
 
-fn conformance(endpoint: &str, map: Option<String>, slope: Option<[f64; 5]>) -> ExitCode {
+/// `n` comma-separated numbers, or None (a malformed option is refused by the usage).
+fn parse_numbers(v: &str, n: usize) -> Option<Vec<f64>> {
+    let xs = v
+        .split(',')
+        .map(|x| x.trim().parse::<f64>())
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    (xs.len() == n).then_some(xs)
+}
+
+/// Where the tracked-motion case spawns its body and which way it drives it (scensim issue 209):
+/// `--tracked X,Y,Z,YAW_DEG` in the world frame, or (60, 0, 0.5) from the map origin, yaw 0,
+/// which is open road on Town01 but not on every map (Town03's collides).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TrackedSpot {
+    x: f64,
+    y: f64,
+    z: f64,
+    yaw_deg: f64,
+    given: bool,
+}
+
+impl Default for TrackedSpot {
+    fn default() -> Self {
+        TrackedSpot {
+            x: 60.0,
+            y: 0.0,
+            z: 0.5,
+            yaw_deg: 0.0,
+            given: false,
+        }
+    }
+}
+
+/// How far a body went from `a` to `b` along `yaw_deg`, m.
+fn along_yaw(yaw_deg: f64, a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (s, c) = yaw_deg.to_radians().sin_cos();
+    (b.0 - a.0) * c + (b.1 - a.1) * s
+}
+
+/// A failed tracked spawn, naming the spot, where it came from, and the way out.
+fn tracked_spawn_error(spot: &TrackedSpot, err: &str) -> String {
+    let at = format!(
+        "({:.1}, {:.1}, {:.1}), yaw {:.1}",
+        spot.x, spot.y, spot.z, spot.yaw_deg
+    );
+    if spot.given {
+        format!("at --tracked {at}: {err}; give --tracked X,Y,Z,YAW_DEG at an open lane")
+    } else {
+        format!(
+            "at {at} from the map origin (the default): {err}; give --tracked X,Y,Z,YAW_DEG at \
+             an open lane of this map (docs/world-server.md lists one per town)"
+        )
+    }
+}
+
+fn conformance(
+    endpoint: &str,
+    map: Option<String>,
+    slope: Option<[f64; 5]>,
+    tracked: TrackedSpot,
+) -> ExitCode {
     let mut r = Report {
         passed: 0,
         failed: 0,
@@ -939,18 +1033,28 @@ fn conformance(endpoint: &str, map: Option<String>, slope: Option<[f64; 5]>) -> 
                 "conformance_tracked",
                 wire::Kind::Vehicle,
                 wire::Motion::Tracked,
-                pose(x0 + 60.0, y0, z0),
+                yawed(tracked.x, tracked.y, tracked.z, tracked.yaw_deg),
             ) {
-                Err(e) => r.check(&format!("spawn a tracked body ({how})"), Err(e)),
+                Err(e) => r.check(
+                    &format!("spawn a tracked body ({how})"),
+                    Err(tracked_spawn_error(&tracked, &e)),
+                ),
                 Ok(s) => {
                     let mut xs = Vec::new();
                     let mut failure = None;
+                    let (sy, cy) = tracked.yaw_deg.to_radians().sin_cos();
+                    // the twist is the body's own (x forward), as SSv2 reports it
                     for k in 1..=20 {
-                        let target = x0 + 60.0 + 5.0 * STEP * f64::from(k);
+                        let d = 5.0 * STEP * f64::from(k);
                         let p = if how == "TRACKS_TARGETS" {
                             wire::EntityPose {
                                 handle: s.handle,
-                                pose: Some(pose(target, y0, z0)),
+                                pose: Some(yawed(
+                                    tracked.x + d * cy,
+                                    tracked.y + d * sy,
+                                    tracked.z,
+                                    tracked.yaw_deg,
+                                )),
                                 ssv2_twist: Some(wire::Twist {
                                     linear: v3(5.0, 0.0, 0.0),
                                     angular: v3(0.0, 0.0, 0.0),
@@ -975,7 +1079,7 @@ fn conformance(endpoint: &str, map: Option<String>, slope: Option<[f64; 5]>) -> 
                                 {
                                     failure = Some("no TrackingSample for it".to_string());
                                 }
-                                xs.push(state_x(&st, s.handle));
+                                xs.push(state_xy(&st, s.handle));
                             }
                             Err(e) => {
                                 failure = Some(e);
@@ -983,13 +1087,19 @@ fn conformance(endpoint: &str, map: Option<String>, slope: Option<[f64; 5]>) -> 
                             }
                         }
                     }
-                    let xs: Vec<f64> = xs.into_iter().flatten().collect();
+                    let xs: Vec<(f64, f64)> = xs.into_iter().flatten().collect();
                     r.check(
                         &format!("a tracked body follows at 5 m/s ({how})"),
                         match (failure, xs.first(), xs.last()) {
                             (Some(e), _, _) => Err(e),
-                            (None, Some(a), Some(b)) if (b - a) > 2.5 => {
-                                Ok(format!("{:.2} m in {} frames", b - a, xs.len() - 1))
+                            (None, Some(a), Some(b))
+                                if along_yaw(tracked.yaw_deg, *a, *b) > 2.5 =>
+                            {
+                                Ok(format!(
+                                    "{:.2} m along its yaw in {} frames",
+                                    along_yaw(tracked.yaw_deg, *a, *b),
+                                    xs.len() - 1
+                                ))
                             }
                             (None, a, b) => Err(format!("it went from {a:?} to {b:?}")),
                         },
@@ -1704,6 +1814,58 @@ fn rtt(endpoint: &str, n: usize, gap: Duration) -> ExitCode {
 mod tests {
     use super::*;
     use scensim_core::config::WorldConfig;
+
+    /// `--tracked X,Y,Z,YAW_DEG` (scensim issue 209): four numbers, or refused as `--slope` is;
+    /// without it the spot is today's, (60, 0, 0.5) from the map origin, yaw 0.
+    #[test]
+    fn the_tracked_spot_is_given_or_the_default() {
+        assert_eq!(
+            parse_numbers("1, 2.5,0.3,-90", 4),
+            Some(vec![1.0, 2.5, 0.3, -90.0])
+        );
+        assert_eq!(parse_numbers("1,2,3", 4), None);
+        assert_eq!(parse_numbers("1,2,x,4", 4), None);
+        assert_eq!(
+            TrackedSpot::default(),
+            TrackedSpot {
+                x: 60.0,
+                y: 0.0,
+                z: 0.5,
+                yaw_deg: 0.0,
+                given: false
+            }
+        );
+    }
+
+    /// The tracked body's motion is measured along its own yaw, so a yawed spot works.
+    #[test]
+    fn the_tracked_motion_is_measured_along_its_yaw() {
+        assert!((along_yaw(0.0, (60.0, 0.0), (65.0, 0.0)) - 5.0).abs() < 1e-9);
+        assert!((along_yaw(-90.0, (10.0, 20.0), (10.0, 15.0)) - 5.0).abs() < 1e-9);
+        assert!((along_yaw(90.0, (10.0, 20.0), (10.0, 15.0)) + 5.0).abs() < 1e-9);
+    }
+
+    /// A failed spawn names the spot, where it came from, and the way out.
+    #[test]
+    fn a_failed_tracked_spawn_names_its_spot_and_the_option() {
+        let d = tracked_spawn_error(&TrackedSpot::default(), "collided");
+        assert!(
+            d.contains("(60.0, 0.0, 0.5)") && d.contains("map origin") && d.contains("--tracked")
+        );
+        let g = TrackedSpot {
+            x: 1.0,
+            y: 2.0,
+            z: 0.3,
+            yaw_deg: 45.0,
+            given: true,
+        };
+        let m = tracked_spawn_error(&g, "collided");
+        assert!(
+            m.contains("(1.0, 2.0, 0.3), yaw 45.0")
+                && m.contains("--tracked")
+                && m.contains("collided")
+        );
+    }
 
     /// The start-speed checks' bounds hold for both servers' own physics (scensim issue 204):
     /// a car settled from the check's 0.5 m spawn drop by the hold window (CARLA 0.35 s; Isaac's
