@@ -1335,16 +1335,25 @@ fn state_motion(s: &wire::StepReply, handle: u32) -> Option<(f64, f64, [f64; 3],
 }
 
 /// Frames between a SetInitialSpeed and the start, as SSv2 gives an ego that waits for its
-/// engagement (seconds of them; 1 s here). A world may need them: CARLA's brakes take two to
-/// let a parked car go, and its car drops 0.3 m onto its suspension after the spawn (0.35 s).
-const PRE_START_FRAMES: usize = 20;
+/// engagement (seconds of them; 2 s here). A world may need them: CARLA's brakes take two to
+/// let a parked car go, and its car drops 0.3 m onto its suspension after the spawn (0.35 s);
+/// Isaac's PhysX suspension rings for 1.5 s after the check's 0.5 m drop, and its sticky tyres
+/// catch a 1.25 cm sideways slide at 1.2 s (2026-11-29). The hold window ends the 2 s.
+const PRE_START_FRAMES: usize = 40;
 
 /// The last frames before the start, over which the pose must hold: the body has settled.
 const HOLD_FRAMES: usize = 5;
 
 /// What a car coasting with no command loses in 1 s on the flat, beyond the grade's share, at
-/// most: CARLA 0.9.16 measured 0.05 m/s at 10 m/s (rolling and drag), with a margin of 2.
-const COAST_LOSS_1S: f64 = 0.1;
+/// most: CARLA 0.9.16 measured 0.05 m/s at 10 m/s (rolling and drag), Isaac 6.2's aib Model 3
+/// 0.114 at 5 m/s and 0.146 at 10 (its road load; 2026-11-29). 0.2 holds both.
+const COAST_LOSS_1S: f64 = 0.2;
+
+/// The speed, m/s, a car started at `v` may read after 1 s with no command: v less the grade's
+/// share, less at most `COAST_LOSS_1S`, plus 0.05.
+fn coast_bounds(v: f64, grade_share: f64) -> (f64, f64) {
+    (v - grade_share - COAST_LOSS_1S, v - grade_share + 0.05)
+}
 
 /// `INITIAL_SPEED` (scensim issue 204), on a fresh ego for each of 5 and 10 m/s, spawned where
 /// the check's ego was (on `--slope`'s slope when given): one frame after the spawn (SSv2's
@@ -1517,7 +1526,7 @@ fn initial_speed_cases(
                 }
             }
         }
-        let (lo, hi) = (v - grade_share - COAST_LOSS_1S, v - grade_share + 0.05);
+        let (lo, hi) = coast_bounds(v, grade_share);
         r.check(
             &format!("an ego given {v} m/s coasts on from it, not from rest, for 1 s"),
             match (failure, last) {
@@ -1623,6 +1632,29 @@ fn rtt(endpoint: &str, n: usize, gap: Duration) -> ExitCode {
 mod tests {
     use super::*;
     use scensim_core::config::WorldConfig;
+
+    /// The start-speed checks' bounds hold for both servers' own physics (scensim issue 204):
+    /// a car settled from the check's 0.5 m spawn drop by the hold window (CARLA 0.35 s; Isaac's
+    /// PhysX suspension rings until 1.5 s, its sticky tyres catching a sideways slide at 1.2 s),
+    /// and each server's coast-down after 1 s (CARLA 4.979 and 9.948 m/s, Isaac 4.886 and 9.854
+    /// from 5 and 10 m/s, 2026-11-29) within the coast bound.
+    #[test]
+    fn the_start_speed_bounds_hold_for_both_servers_physics() {
+        let window_starts = (PRE_START_FRAMES - HOLD_FRAMES) as f64 * STEP;
+        assert!(
+            window_starts >= 1.5,
+            "the hold window starts at {window_starts} s"
+        );
+        for (v, got) in [(5.0, 4.979), (10.0, 9.948), (5.0, 4.886), (10.0, 9.854)] {
+            let (lo, hi) = coast_bounds(v, 0.0);
+            assert!((lo..=hi).contains(&got), "{got} from {v}: {lo}..{hi}");
+        }
+        let (lo, _) = coast_bounds(10.0, 0.5);
+        assert!(
+            (lo - (10.0 - 0.5 - COAST_LOSS_1S)).abs() < 1e-12,
+            "the grade's share comes off"
+        );
+    }
 
     /// Conformance holds a server to the contract its client uses: a spawn gets the bridge's
     /// bound, not a shorter one of its own (077 item 56: Isaac's first ego spawn, 27 s).
