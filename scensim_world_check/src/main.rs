@@ -333,16 +333,21 @@ fn load_request(
     }
 }
 
-/// Why a world has no lamps to read back, or None: an empty `world` is the server's default
-/// (scensim_world.proto, `LoadWorld.world`), a flat ground plane, except on CARLA, whose
-/// default is the map directory's town.
-fn no_lamps_reason(server: &str, world: &str) -> Option<String> {
-    (world.is_empty() && server != "carla").then(|| {
-        format!(
-            "no {} beside the map: {server}'s default world is a flat ground plane, with no lamps",
-            world_file::WorldFile::subpath(server).display()
-        )
-    })
+/// Why the lamp check is skipped, or None, decided by the server's own answer and never by
+/// its name (scensim issue 210). An empty `world` is, in scensim_world.proto's words,
+/// "Empty: the server's default for the map (a flat ground plane; CARLA: the town named by the
+/// map directory)". Whether that default has the table's lamp `opendrive_id` is what `read`,
+/// the server's answer to reading it, says: refused, it has none, and there is nothing to read
+/// back. A named world that refuses it fails the check instead, and so does a read that failed
+/// some other way.
+fn no_lamps_reason<T>(world: &str, opendrive_id: &str, read: &Result<T, String>) -> Option<String> {
+    match read {
+        Err(e) if world.is_empty() && e.contains("refused") => Some(format!(
+            "the server's default world (no world file beside the map) has no lamp for \
+             OpenDRIVE id {opendrive_id}: {e}"
+        )),
+        _ => None,
+    }
 }
 
 /// Set one lamp, step a frame (colours take effect from the next step), and read back what
@@ -1009,7 +1014,17 @@ fn conformance(endpoint: &str, map: Option<String>, slope: Option<[f64; 5]>) -> 
             .map(|_| String::new()),
         );
         // A server can take every colour and show none: read the lamp back from the world.
-        let no_lamps = no_lamps_reason(&server, &world.world);
+        // An empty world's lamp, read first: the server says whether its default has it.
+        let no_lamps = signals.first().and_then(|lamp| {
+            let read = call(
+                &mut c,
+                Q::GetSignals(wire::GetSignals {
+                    opendrive_ids: vec![lamp.opendrive_id.clone()],
+                }),
+                TIMEOUT,
+            );
+            no_lamps_reason(&world.world, &lamp.opendrive_id, &read)
+        });
         match signals.first() {
             None => r.skip(
                 "a lamp shows the colour it was set to",
