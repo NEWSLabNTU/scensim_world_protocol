@@ -1750,13 +1750,19 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// Issue 210: an empty world is the server's default (scensim_world.proto, LoadWorld.world):
-    /// a flat ground plane, with no lamps, except on CARLA, whose default is the map's town.
+    /// Issue 210: the lamp check is skipped by the server's own answer, not its name: an empty
+    /// world (the server's default) whose server refuses to read the table's lamp has none.
     #[test]
-    fn the_lamp_check_skips_a_flat_plane_only() {
-        assert!(no_lamps_reason("isaac", "").is_some());
-        assert!(no_lamps_reason("isaac", "/w/Town01/Town01_physics.usda").is_none());
-        assert!(no_lamps_reason("carla", "").is_none());
-        assert!(no_lamps_reason("carla", "Town01").is_none());
+    fn the_lamp_check_skips_a_default_world_without_the_lamp() {
+        let refused: Result<(), String> = Err("refused: no lamp for OpenDRIVE id(s) 362".into());
+        let read: Result<(), String> = Ok(());
+        assert!(no_lamps_reason("", "362", &refused).is_some_and(|r| r.contains("362")));
+        // a default world that has the lamp (CARLA's town) is checked
+        assert!(no_lamps_reason("", "362", &read).is_none());
+        // a named world without the lamp is a failure, not a skip
+        assert!(no_lamps_reason("/w/Town01/Town01_physics.usda", "362", &refused).is_none());
+        // a read that failed some other way is not taken for "no lamp"
+        let timeout: Result<(), String> = Err("timed out".into());
+        assert!(no_lamps_reason("", "362", &timeout).is_none());
     }
 }
