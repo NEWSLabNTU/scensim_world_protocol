@@ -26,4 +26,5 @@ pub mod sim;
 pub mod sim_time;
 pub mod weather;
 pub mod world_client;
+pub mod world_file;
 pub mod world_server;
