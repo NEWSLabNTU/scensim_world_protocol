@@ -1666,4 +1666,40 @@ mod tests {
         );
         assert!(SPAWN_TIMEOUT > Duration::from_secs(27));
     }
+
+    /// Issue 210: the load names the world a bridge would, from the map's world file.
+    #[test]
+    fn the_load_names_the_bridges_world() {
+        let dir = std::env::temp_dir().join(format!("scensim-check-world-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("isaac")).unwrap();
+        std::fs::write(
+            dir.join("isaac/world.yaml"),
+            "usd: /w/Town01/Town01_physics.usda\nground_paths: [/World/env/Road]\nmap_origin: [1.0, 2.0, 0.0]\n",
+        )
+        .unwrap();
+        let map = dir.join("lanelet2_map.osm").to_string_lossy().into_owned();
+        let (world, _) = world_file::WorldFile::for_map("isaac", &map).unwrap();
+        let signals = vec![wire::Signal {
+            opendrive_id: "362".into(),
+            position: v3(11.0, 22.0, 3.0),
+            ..Default::default()
+        }];
+        let l = load_request(&map, &dir.to_string_lossy(), &world, &signals);
+        assert_eq!(l.world, "/w/Town01/Town01_physics.usda");
+        assert_eq!(l.ground_paths, vec!["/World/env/Road".to_string()]);
+        assert_eq!(l.map_origin, v3(1.0, 2.0, 0.0));
+        // the table at the world's origin, as the bridge's SignalTable::wire
+        assert_eq!(l.signals[0].position, v3(10.0, 20.0, 3.0));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Issue 210: an empty world is the server's default (scensim_world.proto, LoadWorld.world):
+    /// a flat ground plane, with no lamps, except on CARLA, whose default is the map's town.
+    #[test]
+    fn the_lamp_check_skips_a_flat_plane_only() {
+        assert!(no_lamps_reason("isaac", "").is_some());
+        assert!(no_lamps_reason("isaac", "/w/Town01/Town01_physics.usda").is_none());
+        assert!(no_lamps_reason("carla", "").is_none());
+        assert!(no_lamps_reason("carla", "Town01").is_none());
+    }
 }
