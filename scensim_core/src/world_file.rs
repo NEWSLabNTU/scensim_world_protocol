@@ -17,7 +17,10 @@ use crate::map_resolver::{load_map_origin, map_dir_of};
 pub struct WorldFile {
     /// The world, as the server names it: a USD stage (relative to the map directory or
     /// absolute, after `${VAR}`, `$VAR` and a leading `~` are expanded), a CARLA town. Empty:
-    /// the server's default. `usd` is its older name.
+    /// the server's default. `usd` is its older name, read as one of roadmap 080's data-format
+    /// exceptions (as `FILE_TOKENS`): the published CARLA-town map datasets write it (their
+    /// `<Town>/isaac/world.yaml`, `usd: .../Town01/Town01_physics.usda`). Published data,
+    /// not a setting, so it is accepted rather than refused.
     #[serde(alias = "usd")]
     pub world: String,
     /// Prims a body rests on (terrain, road surface): contacts with them are not reported.
