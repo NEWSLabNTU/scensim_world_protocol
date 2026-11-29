@@ -39,6 +39,7 @@ use std::time::{Duration, Instant};
 use scensim_core::coordinate_conversion;
 use scensim_core::proto::scensim_world as wire;
 use scensim_core::world_client::{self, CallError, Client, PROTOCOL_VERSION};
+use scensim_core::world_file;
 use wire::request::Request as Q;
 
 const TIMEOUT: Duration = Duration::from_secs(2);
@@ -299,6 +300,49 @@ fn signal_table(map_dir: &std::path::Path) -> Result<Vec<wire::Signal>, String> 
             position: e.carla_position.and_then(|p| v3(p[0], -p[1], p[2])),
         })
         .collect())
+}
+
+/// The `LoadWorld` a bridge sends for the map at `map_path` (scensim issue 210): the world,
+/// ground paths and origin of its world file (`world_file::WorldFile::for_map`, the bridge's
+/// own rule), and the signal table at that origin, as the bridge's `SignalTable::wire`.
+fn load_request(
+    map_path: &str,
+    map_dir: &str,
+    world: &world_file::WorldFile,
+    signals: &[wire::Signal],
+) -> wire::LoadWorld {
+    let [ox, oy, oz] = world.map_origin;
+    wire::LoadWorld {
+        world: world.world.clone(),
+        ground_paths: world.ground_paths.clone(),
+        lanelet2_map_path: map_path.to_string(),
+        map_dir: map_dir.to_string(),
+        signals: signals
+            .iter()
+            .map(|s| wire::Signal {
+                position: s
+                    .position
+                    .as_ref()
+                    .and_then(|p| v3(p.x - ox, p.y - oy, p.z - oz)),
+                ..s.clone()
+            })
+            .collect(),
+        map_origin: v3(ox, oy, oz),
+        step_time: STEP,
+        realtime_factor: 1.0,
+    }
+}
+
+/// Why a world has no lamps to read back, or None: an empty `world` is the server's default
+/// (scensim_world.proto, `LoadWorld.world`), a flat ground plane, except on CARLA, whose
+/// default is the map directory's town.
+fn no_lamps_reason(server: &str, world: &str) -> Option<String> {
+    (world.is_empty() && server != "carla").then(|| {
+        format!(
+            "no {} beside the map: {server}'s default world is a flat ground plane, with no lamps",
+            world_file::WorldFile::subpath(server).display()
+        )
+    })
 }
 
 /// Set one lamp, step a frame (colours take effect from the next step), and read back what
@@ -565,17 +609,25 @@ fn conformance(endpoint: &str, map: Option<String>, slope: Option<[f64; 5]>) -> 
     } else {
         Vec::new()
     };
-    let load = || {
-        Q::LoadWorld(wire::LoadWorld {
-            lanelet2_map_path: map_path.clone(),
-            map_dir: map_dir.clone(),
-            signals: signals.clone(),
-            map_origin: v3(0.0, 0.0, 0.0),
-            step_time: STEP,
-            realtime_factor: 1.0,
-            ..Default::default()
-        })
+    // The world a bridge would load for the map on this server (issue 210: without it, an
+    // Isaac server stood on its flat ground plane and refused the map's lamps).
+    let server = owned
+        .as_ref()
+        .map(|h| h.simulator_name.clone())
+        .unwrap_or_default();
+    let world = if map_path.is_empty() || server.is_empty() {
+        world_file::WorldFile::default()
+    } else {
+        match world_file::WorldFile::for_map(&server, &map_path) {
+            Ok((w, _)) => w,
+            Err(e) => {
+                r.check("read the map's world file", Err(format!("{e:#}")));
+                world_file::WorldFile::default()
+            }
+        }
     };
+    let load_world = load_request(&map_path, &map_dir, &world, &signals);
+    let load = || Q::LoadWorld(load_world.clone());
     let (t0, episode0) = match call(&mut c, load(), LOAD_TIMEOUT) {
         Ok(wire::Reply {
             reply: Some(wire::reply::Reply::LoadWorld(l)),
@@ -957,10 +1009,15 @@ fn conformance(endpoint: &str, map: Option<String>, slope: Option<[f64; 5]>) -> 
             .map(|_| String::new()),
         );
         // A server can take every colour and show none: read the lamp back from the world.
+        let no_lamps = no_lamps_reason(&server, &world.world);
         match signals.first() {
             None => r.skip(
                 "a lamp shows the colour it was set to",
                 "no signal table (--map a map dir with traffic_lights.yaml)",
+            ),
+            Some(_) if no_lamps.is_some() => r.skip(
+                "a lamp shows the colour it was set to",
+                no_lamps.as_deref().unwrap_or_default(),
             ),
             Some(lamp) => {
                 let od = lamp.opendrive_id.clone();
