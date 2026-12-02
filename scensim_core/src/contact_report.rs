@@ -118,6 +118,10 @@ pub struct ReportTracking {
     /// Absent in reports written before it existed.
     #[serde(default)]
     pub fallback: u32,
+    /// Logic starts a hold kept from snapping (scensim issue 246): the body started behind
+    /// SSv2's pose, force-bounded from rest. Absent in reports written before it existed.
+    #[serde(default)]
+    pub start_held: u32,
 }
 
 /// One ego run, from the ego's spawn to its despawn (or teardown, or CARLA restart).
@@ -421,6 +425,7 @@ mod tests {
             snaps: 0,
             missed: 2,
             fallback: 30,
+            start_held: 0,
         });
         let json = serde_json::to_value(&r).unwrap();
         assert_eq!(json["tracking"][0]["snaps"], 0);
