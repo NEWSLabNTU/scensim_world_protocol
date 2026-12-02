@@ -74,7 +74,9 @@ class World:
         every entity (``twist`` None where the simulator has none; ``command``, for an ego whose
         vehicle interface the server runs, the dict of `TakenCommand`'s fields it ran, or None)
         and ``[(handle, other,
-        other_path, impulse)]`` for the contacts (``other`` 0: the environment)."""
+        other_path, impulse[, other_type])]`` for the contacts (``other`` 0: the environment;
+        ``other_type``, when given, the other body's kind, e.g. ``wheel_on_rock:<wheel>`` for a
+        wheel standing on a rock, scensim issue 203)."""
         raise NotImplementedError
 
     def set_signals(self, colours):

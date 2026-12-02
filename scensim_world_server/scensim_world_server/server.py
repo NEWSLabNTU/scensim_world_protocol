@@ -377,8 +377,9 @@ class WorldServer:
             command = rest[0] if rest else None
             if command is not None:      # an ego's taken command (World.step's docstring)
                 state.command.CopyFrom(pb.TakenCommand(**command))
-        for handle, other, path, impulse in contacts:
-            reply.contacts.add(handle=handle, other=other, other_path=path, impulse=impulse)
+        for handle, other, path, impulse, *kind in contacts:   # kind: World.step's docstring
+            reply.contacts.add(handle=handle, other=other, other_path=path, impulse=impulse,
+                               other_type=kind[0] if kind else "")
         self._read_back_after_step(reply)
         return pb.Reply(ok=True, step=reply)
 
