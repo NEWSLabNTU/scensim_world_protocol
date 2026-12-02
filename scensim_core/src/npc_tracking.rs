@@ -125,7 +125,7 @@ pub const BLOCKED_MIN_SPEED: f64 = 1.0;
 pub const PROXIMITY_HOLD_M: f64 = 0.5;
 
 /// A body SSv2 has stopped (no twist) within this of SSv2's pose stands where it is, m
-/// (scensim issue 246): the position term chasing a residual moved a stopped lead at
+/// ([`stand_when_stopped`], the CARLA world server's; scensim issue 246): the position term chasing a residual moved a stopped lead at
 /// `kp * error` -- 0.067, 0.049, 0.037 m/s for seven frames from a 0.014 m residual on
 /// platoon_town01 -- which a follower reading its measured velocity sees as motion. A tenth
 /// of SNAP_DISTANCE; a braking body trails SSv2's pose by about 0.014 m at 4 m/s2.
@@ -305,21 +305,39 @@ pub fn command(
         let angle = (s.wheelbase * curvature).atan().to_degrees();
         (angle / s.max_steer_deg).clamp(-1.0, 1.0)
     });
-    // Stopped by SSv2 and close: stand (STOP_DEADBAND_M, scensim issue 246).
-    let stands = target.vx == 0.0 && target.vy == 0.0 && ex.hypot(ey) <= STOP_DEADBAND_M;
-    let (vx, vy) = if stands {
-        (0.0, 0.0)
-    } else {
-        (
-            target.vx + gains.position * ex,
-            target.vy + gains.position * ey,
-        )
-    };
     Command::Track {
-        vx,
-        vy,
+        vx: target.vx + gains.position * ex,
+        vy: target.vy + gains.position * ey,
         yaw_rate_deg,
         steer,
+    }
+}
+
+/// The stop deadband (scensim issue 246), applied by the CARLA world server to the law's
+/// command: a body SSv2 has stopped (no twist) within [`STOP_DEADBAND_M`] of SSv2's start-of-step
+/// pose is commanded to stand, its yaw rate and steer as the law gave them. Anything else -- a
+/// moving target, a body farther off, a snap -- is the command unchanged.
+pub fn stand_when_stopped(
+    command: Command,
+    target: &Target,
+    current: &Current,
+    dt: f64,
+) -> Command {
+    let stopped = target.vx == 0.0 && target.vy == 0.0;
+    let ex = target.x - target.vx * dt - current.x;
+    let ey = target.y - target.vy * dt - current.y;
+    match command {
+        Command::Track {
+            yaw_rate_deg,
+            steer,
+            ..
+        } if stopped && ex.hypot(ey) <= STOP_DEADBAND_M => Command::Track {
+            vx: 0.0,
+            vy: 0.0,
+            yaw_rate_deg,
+            steer,
+        },
+        c => c,
     }
 }
 
@@ -1424,7 +1442,10 @@ mod tests {
         let mut c = on_track(&t);
         c.x += 0.0138;
         let (vx, _, _, _) = track(command(&t, &c, DT, VEHICLE_GAINS, Some(MODEL3), true));
-        assert!(close(vx, -0.0138 * VEHICLE_GAINS.position), "the law chases: {vx}");
+        assert!(
+            close(vx, -0.0138 * VEHICLE_GAINS.position),
+            "the law chases: {vx}"
+        );
         let (vx, vy, _, _) = stand(&c);
         assert_eq!((vx, vy), (0.0, 0.0));
         c.x = t.x + STOP_DEADBAND_M * 0.99;
