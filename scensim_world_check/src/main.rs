@@ -30,11 +30,16 @@
 //!
 //! `--tracked` puts the tracked-motion case's body on a known open lane (world frame, m, and its
 //! heading, deg), driven along that heading; without it the body starts at (60, 0, 0.5) from the
-//! map origin, open road on Town01 but not on every map (scensim issue 209).
+//! map origin, open road on Town01 but not on every map (scensim issue 209). Under
+//! `TRACKS_TARGETS` the start-and-stop case (scensim issue 246, `start_stop`) uses the same spot
+//! and drives 12 m along the heading: held, started at 8 m/s, braked at 4 m/s2 to a stop; its
+//! measured speed must be within 0.01 m/s of SSv2's on every frame, its pose within 0.05 m.
 //!
 //! `rtt`: the round trip of a probe `Hello`, N times: the protocol's own cost per request on
 //! this host (p50, p95, max), changing nothing on the server. `--gap-us`: a pause before
 //! each, as a frame's idle time between requests (a sleeping server wakes slower).
+
+mod start_stop;
 
 use std::collections::BTreeSet;
 use std::process::ExitCode;
@@ -1113,6 +1118,11 @@ fn conformance(
             }
         }
     }
+    if has(wire::Capability::TracksTargets) {
+        tracked_start_stop(&mut c, &mut r, &tracked, steps);
+    } else {
+        r.skip("a tracked start and stop", "no TRACKS_TARGETS");
+    }
     if has(wire::Capability::Signals) {
         r.check(
             "signal colours are taken (SIGNALS)",
@@ -1498,6 +1508,74 @@ fn conformance(
         other => r.check("load the world again", Err(format!("{other:?}"))),
     }
     finish(c, r)
+}
+
+/// The tracked start-and-stop case (scensim issue 246, `start_stop`), under TRACKS_TARGETS: a
+/// body spawned at the tracked spot, held still by SSv2 for `HELD_FRAMES` (no twist, NPC logic
+/// not started), then driven as SSv2 drives a lead car: its Init speed on the logic start's
+/// frame with the pose not yet moved, a cruise, a 4 m/s2 stop, and standing. Its measured speed
+/// is within `SPEED_TOL` of SSv2's on every frame from the logic start, and its pose within
+/// `POSE_TOL` of SSv2's (as distances from where it stood when held, along and across the
+/// heading): a follower reading its measured velocity sees what SSv2 says.
+fn tracked_start_stop(c: &mut Client, r: &mut Report, spot: &TrackedSpot, steps: (u32, f64)) {
+    use start_stop::{profile, verdict, Seen, HELD_FRAMES};
+    let what = "a tracked body starts, brakes and stops as SSv2 drives it (TRACKS_TARGETS)";
+    let s = match spawn(
+        c,
+        "conformance_start_stop",
+        wire::Kind::Vehicle,
+        wire::Motion::Tracked,
+        yawed(spot.x, spot.y, spot.z, spot.yaw_deg),
+    ) {
+        Err(e) => {
+            r.check(what, Err(tracked_spawn_error(spot, &e)));
+            return;
+        }
+        Ok(s) => s,
+    };
+    let (sy, cy) = spot.yaw_deg.to_radians().sin_cos();
+    let at = |d: f64, twist: Option<f64>| wire::EntityPose {
+        handle: s.handle,
+        pose: Some(yawed(
+            spot.x + d * cy,
+            spot.y + d * sy,
+            spot.z,
+            spot.yaw_deg,
+        )),
+        ssv2_twist: twist.map(|v| wire::Twist {
+            linear: v3(v, 0.0, 0.0),
+            angular: v3(0.0, 0.0, 0.0),
+        }),
+        ..Default::default()
+    };
+    let result = (|| {
+        let mut origin = None;
+        for _ in 0..HELD_FRAMES {
+            let (_, st) = frame_started(c, vec![at(0.0, None)], steps, false)?;
+            origin = state_xy(&st, s.handle);
+        }
+        let (ox, oy) = origin.ok_or("the held body was not reported")?;
+        let ssv2 = profile(STEP);
+        let mut seen = Vec::with_capacity(ssv2.len());
+        for &(v, x) in &ssv2 {
+            let (_, st) = frame(c, vec![at(x, Some(v))], steps)?;
+            let (speed, _, p, _) = state_motion(&st, s.handle)
+                .ok_or_else(|| format!("frame {} not reported", seen.len()))?;
+            let (dx, dy) = (p[0] - ox, p[1] - oy);
+            seen.push(Seen {
+                speed,
+                along: dx * cy + dy * sy,
+                across: -dx * sy + dy * cy,
+            });
+        }
+        verdict(&ssv2, &seen)
+    })();
+    r.check(what, result);
+    let _ = call(
+        c,
+        Q::Despawn(wire::Despawn { handle: s.handle }),
+        TIMEOUT * 5,
+    );
 }
 
 /// The body's speed in a step reply (3D, m/s), its heading in the plane (deg, world frame), its
