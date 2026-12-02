@@ -440,7 +440,9 @@ message TrackingSample {
   // `measured` when the server compared the body with SSv2's pose (in-plane `error`, m;
   // `yaw_error`, degrees, when `has_yaw_error`: not for walkers, whose yaw the simulator
   // turns), and whether it `snapped`; `missed` when the body could not be read this frame;
-  // `fallback` when it was posed kinematic after a blocked fallback.
+  // `fallback` when it was posed kinematic after a blocked fallback; `start_held` on the
+  // first frame with SSv2's twist when a hold kept the body from its logic-start snap, so
+  // it started force-bounded from rest behind SSv2's pose (scensim issue 246).
   bool measured = 4;
   double error = 5;
   bool has_yaw_error = 6;
@@ -448,6 +450,7 @@ message TrackingSample {
   bool snapped = 8;
   bool missed = 9;
   bool fallback = 10;
+  bool start_held = 11;
 }
 
 message ApplyReply {

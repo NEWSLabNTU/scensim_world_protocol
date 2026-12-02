@@ -124,6 +124,50 @@ pub const BLOCKED_MIN_SPEED: f64 = 1.0;
 /// from the nearest body.
 pub const PROXIMITY_HOLD_M: f64 = 0.5;
 
+/// A body SSv2 has stopped (no twist) within this of SSv2's pose stands where it is, m
+/// (scensim issue 246): the position term chasing a residual moved a stopped lead at
+/// `kp * error` -- 0.067, 0.049, 0.037 m/s for seven frames from a 0.014 m residual on
+/// platoon_town01 -- which a follower reading its measured velocity sees as motion. A tenth
+/// of SNAP_DISTANCE; a braking body trails SSv2's pose by about 0.014 m at 4 m/s2.
+pub const STOP_DEADBAND_M: f64 = 0.05;
+
+/// What a tracked body does on the first frame SSv2 passes its twist (scensim issue 246).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    /// Put at SSv2's start-of-step pose with SSv2's twist ([`start_snap`]).
+    Snap,
+    /// A hold (a contact, a body within [`PROXIMITY_HOLD_M`]) keeps it from snapping: it
+    /// starts as before, force-bounded from rest, and the start is counted as held.
+    Held,
+}
+
+/// The logic start (scensim issue 246): `None` unless this is the body's first frame with
+/// SSv2's twist (`moving`, not yet `started`); then a snap, unless `held`.
+pub fn logic_start(started: bool, moving: bool, held: bool) -> Option<Start> {
+    match (started, moving, held) {
+        (false, true, false) => Some(Start::Snap),
+        (false, true, true) => Some(Start::Held),
+        _ => None,
+    }
+}
+
+/// The logic start's snap (scensim issue 246): SSv2 holds its NPCs still until their logic
+/// starts and passes the twist from that frame, while the pose moves only from the next. So on
+/// that frame SSv2's pose less one step of the twist is behind the body, and the tracking law
+/// would ramp it from rest at the force bound (0.83, 1.66, 2.49 m/s against SSv2's 8, 0.55 m
+/// behind, on platoon_town01). Put at that start-of-step pose with the twist, it is at SSv2's
+/// pose at SSv2's speed after the tick.
+pub fn start_snap(target: &Target, dt: f64) -> Command {
+    Command::Snap {
+        x: target.x - target.vx * dt,
+        y: target.y - target.vy * dt,
+        yaw_deg: wrap_deg(target.yaw_deg - target.yaw_rate_deg * dt),
+        vx: target.vx,
+        vy: target.vy,
+        yaw_rate_deg: target.yaw_rate_deg,
+    }
+}
+
 /// Whether a tracked body is held this frame -- not snapped, not blocked -- by a contact
 /// with the ego (`in_contact`, 023) or by another body's box within
 /// [`PROXIMITY_HOLD_M`] (`clearance`, `None` with no other body to measure against).
@@ -245,14 +289,7 @@ pub fn command(
     let eyaw = wrap_deg(start_yaw - current.yaw_deg);
     let checks_yaw = steering.is_some();
     if snap_allowed && (ex.hypot(ey) > SNAP_DISTANCE || (checks_yaw && eyaw.abs() > SNAP_YAW_DEG)) {
-        return Command::Snap {
-            x: start_x,
-            y: start_y,
-            yaw_deg: wrap_deg(start_yaw),
-            vx: target.vx,
-            vy: target.vy,
-            yaw_rate_deg: target.yaw_rate_deg,
-        };
+        return start_snap(target, dt);
     }
     let yaw_rate_deg = target.yaw_rate_deg + gains.yaw * eyaw;
     // Steered from the commanded yaw rate, correction included (roadmap 032, gap B): the
@@ -268,9 +305,19 @@ pub fn command(
         let angle = (s.wheelbase * curvature).atan().to_degrees();
         (angle / s.max_steer_deg).clamp(-1.0, 1.0)
     });
+    // Stopped by SSv2 and close: stand (STOP_DEADBAND_M, scensim issue 246).
+    let stands = target.vx == 0.0 && target.vy == 0.0 && ex.hypot(ey) <= STOP_DEADBAND_M;
+    let (vx, vy) = if stands {
+        (0.0, 0.0)
+    } else {
+        (
+            target.vx + gains.position * ex,
+            target.vy + gains.position * ey,
+        )
+    };
     Command::Track {
-        vx: target.vx + gains.position * ex,
-        vy: target.vy + gains.position * ey,
+        vx,
+        vy,
         yaw_rate_deg,
         steer,
     }
@@ -429,6 +476,7 @@ pub struct TrackingStats {
     snaps: u32,
     missed: u32,
     fallback: u32,
+    start_held: u32,
 }
 
 /// A summary of [`TrackingStats`], for the log and the contact report.
@@ -446,6 +494,9 @@ pub struct TrackingSummary {
     /// Frames driven kinematic after a blocked body fell back (roadmap 032), the hand-over
     /// frame included; 0 for an NPC tracked to the end.
     pub fallback: u32,
+    /// Logic starts a hold kept from snapping ([`Start::Held`], scensim issue 246): the body
+    /// started force-bounded from rest, behind SSv2's pose. 0 or 1.
+    pub start_held: u32,
 }
 
 impl TrackingStats {
@@ -469,6 +520,11 @@ impl TrackingStats {
         self.fallback += 1;
     }
 
+    /// A logic start a hold kept from snapping (scensim issue 246).
+    pub fn record_start_held(&mut self) {
+        self.start_held += 1;
+    }
+
     pub fn summary(&self) -> TrackingSummary {
         let yaw = (!self.yaw_errors.is_empty()).then_some(&self.yaw_errors);
         TrackingSummary {
@@ -480,6 +536,7 @@ impl TrackingStats {
             snaps: self.snaps,
             missed: self.missed,
             fallback: self.fallback,
+            start_held: self.start_held,
         }
     }
 }
