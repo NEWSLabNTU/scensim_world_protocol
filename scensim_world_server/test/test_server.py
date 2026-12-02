@@ -211,6 +211,26 @@ class ServerTest(unittest.TestCase):
         self.assertFalse(r.ok)
         self.assertIn("no entity with handle 2", r.error)
 
+    def test_a_contact_may_name_the_other_bodys_type(self):
+        """scensim issue 203: a world may add the other body's type as a fifth element (a wheel
+        on a rock, `wheel_on_rock:<wheel>`); a four-element contact leaves it empty."""
+        hello(self.server)
+        self.assertTrue(call(self.server, load_world=pb.LoadWorld()).ok)
+        ego = spawn(self.server, "ego", "EGO", 0.0, motion="EXTERNAL").spawn.handle
+        rock = "/World/RoadRocks/s_6_0_1573"
+        world_step = self.world.step
+
+        def with_rock(*a, **kw):
+            states, contacts = world_step(*a, **kw)
+            return states, contacts + [(ego, 0, rock, 33.3, "wheel_on_rock:2"),
+                                       (ego, 0, "/World/wall", 12.0)]
+        self.world.step = with_rock
+        r = step(self.server, pb.EntityPose(handle=ego))
+        self.assertTrue(r.ok, r.error)
+        got = {c.other_path: (c.handle, c.other, c.impulse, c.other_type) for c in r.step.contacts}
+        self.assertEqual(got[rock], (ego, 0, 33.3, "wheel_on_rock:2"))
+        self.assertEqual(got["/World/wall"], (ego, 0, 12.0, ""))
+
     def test_a_tracked_body_takes_twists_teleports_and_the_fallback(self):
         hello(self.server)
         call(self.server, load_world=pb.LoadWorld())
