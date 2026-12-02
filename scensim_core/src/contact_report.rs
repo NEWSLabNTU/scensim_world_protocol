@@ -443,6 +443,36 @@ mod tests {
         assert_eq!(back.tracking[0].fallback, 0);
     }
 
+    /// Issue 246: a tracked body whose logic-start snap a hold blocked is counted in its row,
+    /// so a run can be flagged; a report written before `start_held` parses as 0.
+    #[test]
+    fn tracking_rows_count_held_starts() {
+        let mut r = report(1.0, 1, vec![]);
+        r.tracking.push(ReportTracking {
+            name: "lead".into(),
+            frames: 100,
+            error_p95: 0.01,
+            error_max: 0.55,
+            yaw_p95: Some(0.1),
+            yaw_max: Some(0.2),
+            snaps: 1,
+            missed: 0,
+            fallback: 0,
+            start_held: 1,
+        });
+        let json = serde_json::to_value(&r).unwrap();
+        assert_eq!(json["tracking"][0]["start_held"], 1);
+        let back: ContactReport = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(back.tracking[0].start_held, 1);
+        let mut old = json;
+        old["tracking"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("start_held");
+        let back: ContactReport = serde_json::from_value(old).unwrap();
+        assert_eq!(back.tracking[0].start_held, 0);
+    }
+
     #[test]
     fn write_is_atomic_and_prunes_the_oldest() {
         let dir = scratch("prune");

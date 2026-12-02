@@ -1345,4 +1345,84 @@ mod tests {
         assert!(!w.end_frame(3, 2));
         assert!(!w.end_frame(3, 3));
     }
+
+    /// Issue 246 (b): SSv2 has stopped the body (no twist) and it is within
+    /// [`STOP_DEADBAND_M`] of SSv2's pose: it is commanded to stand, not chased onto the pose,
+    /// so its measured velocity is SSv2's 0 at once (the P term chasing a 0.014 m residual
+    /// read 0.067, 0.049, 0.037 m/s for seven frames on platoon_town01).
+    #[test]
+    fn a_stopped_target_within_the_deadband_is_not_chased() {
+        let t = Target {
+            vx: 0.0,
+            vy: 0.0,
+            yaw_rate_deg: 0.0,
+            ..cruising()
+        };
+        let mut c = on_track(&t);
+        c.x += 0.0138;
+        let (vx, vy, _, _) = track(command(&t, &c, DT, VEHICLE_GAINS, Some(MODEL3), true));
+        assert_eq!((vx, vy), (0.0, 0.0));
+        c.x = t.x + STOP_DEADBAND_M * 0.99;
+        let (vx, vy, _, _) = track(command(&t, &c, DT, VEHICLE_GAINS, Some(MODEL3), true));
+        assert_eq!((vx, vy), (0.0, 0.0));
+        // Beyond it, it is still brought onto SSv2's pose.
+        c.x = t.x + 0.2;
+        let (vx, _, _, _) = track(command(&t, &c, DT, VEHICLE_GAINS, Some(MODEL3), true));
+        assert!(close(vx, -0.2 * VEHICLE_GAINS.position), "{vx}");
+        // A moving target is tracked as before, however small the error.
+        let m = cruising();
+        let mut c = on_track(&m);
+        c.x += 0.01;
+        let (vx, _, _, _) = track(command(&m, &c, DT, VEHICLE_GAINS, Some(MODEL3), true));
+        assert!(close(vx, -8.0 - 0.01 * VEHICLE_GAINS.position), "{vx}");
+    }
+
+    /// Issue 246 (a): on the first frame SSv2 passes a held body's twist (its NPC logic has
+    /// started), SSv2's pose has not moved yet while its twist is the Init speed. The body is
+    /// put at SSv2's start-of-step pose (the pose less one step of the twist) with the twist,
+    /// so after the tick it is at SSv2's pose at SSv2's speed, as the batch has it.
+    #[test]
+    fn the_logic_start_snaps_to_the_start_of_step_pose_with_the_twist() {
+        let t = Target {
+            x: 100.0,
+            ..cruising()
+        };
+        match start_snap(&t, DT) {
+            Command::Snap {
+                x,
+                y,
+                yaw_deg,
+                vx,
+                vy,
+                yaw_rate_deg,
+            } => {
+                assert!(close(x, 100.4) && close(y, 50.0) && close(yaw_deg, 180.0));
+                assert!(close(vx, -8.0) && close(vy, 0.0) && close(yaw_rate_deg, 0.0));
+            }
+            other => panic!("expected Snap, got {other:?}"),
+        }
+    }
+
+    /// When the logic start applies: once, on the first frame with SSv2's twist; a hold (a
+    /// contact, a body within PROXIMITY_HOLD_M) keeps it from snapping into that body, and
+    /// the body starts as before (the force-bounded ramp), the start recorded as held.
+    #[test]
+    fn the_logic_start_happens_once_and_a_hold_blocks_it() {
+        assert_eq!(logic_start(false, true, false), Some(Start::Snap));
+        assert_eq!(logic_start(false, true, true), Some(Start::Held));
+        // Not yet started by SSv2: nothing to start.
+        assert_eq!(logic_start(false, false, false), None);
+        // Already started: never again.
+        assert_eq!(logic_start(true, true, false), None);
+        assert_eq!(logic_start(true, true, true), None);
+    }
+
+    #[test]
+    fn held_starts_are_counted() {
+        let mut s = TrackingStats::default();
+        s.record(0.4, Some(0.0), false);
+        s.record_start_held();
+        assert_eq!(s.summary().start_held, 1);
+        assert_eq!(TrackingStats::default().summary().start_held, 0);
+    }
 }
