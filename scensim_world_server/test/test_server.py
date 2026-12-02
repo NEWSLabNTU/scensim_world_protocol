@@ -22,6 +22,10 @@ from scensim_world_server.server import Drive, WorldServer  # noqa: E402
 from scensim_world_server.watchdog import StepWatchdog  # noqa: E402
 from scensim_world_server.world import World  # noqa: E402
 
+# issue 237: what a loaded host adds to a short call (2.82 ms for 141 us at load 35 on 32
+# cores); a stopwatch assertion must hold with it added
+LOAD_SLACK = 2.0
+
 
 class FakeWorld(World):
     """Moves bodies exactly to their poses; the ego touches whatever is within 1 m."""
@@ -941,7 +945,7 @@ class RequestDeadlineTest(unittest.TestCase):
         self.assertEqual((parent, label, deadline),
                          (1234, "step 2 (3 x 0.0166667 s at sim time 0.050 s)", 0.3))
         self.assertGreaterEqual(elapsed, 0.3)
-        self.assertLess(took, 0.9)  # at the deadline, not at the end of the stream
+        self.assertLess(took + LOAD_SLACK, 0.9)  # at the deadline, not at the end of the stream
 
     def test_the_child_returns_when_the_world_server_closes_the_pipe(self):
         from scensim_world_server import watchdog
@@ -951,7 +955,7 @@ class RequestDeadlineTest(unittest.TestCase):
         with os.fdopen(r, "rb", buffering=0) as stream:
             t0 = time.monotonic()
             watchdog.watch(1234, stream, expire=lambda *a: self.fail("expired"))
-        self.assertLess(time.monotonic() - t0, 2)
+        self.assertLess(time.monotonic() - t0 + LOAD_SLACK, 2)
 
     def test_off_means_no_child(self):
         dog = StepWatchdog(None)
@@ -1013,7 +1017,7 @@ class RequestDeadlineTest(unittest.TestCase):
         shutil.rmtree(d)
         self.assertEqual(fatal, [(1234, path, "[2ms] [Fatal] [omni.rtx] Out of resource "
                                               "descriptors!")])
-        self.assertLess(took, 2.5)  # at the line, not at the end of the stream
+        self.assertLess(took + LOAD_SLACK, 2.5)  # at the line, not at the end of the stream
 
     def test_a_watched_log_without_a_fatal_line_ends_nothing(self):
         from scensim_world_server import watchdog
