@@ -22,10 +22,6 @@ from scensim_world_server.server import Drive, WorldServer  # noqa: E402
 from scensim_world_server.watchdog import StepWatchdog  # noqa: E402
 from scensim_world_server.world import World  # noqa: E402
 
-# issue 237: what a loaded host adds to a short call (2.82 ms for 141 us at load 35 on 32
-# cores); a stopwatch assertion must hold with it added
-LOAD_SLACK = 2.0
-
 
 class FakeWorld(World):
     """Moves bodies exactly to their poses; the ego touches whatever is within 1 m."""
@@ -927,35 +923,39 @@ class RequestDeadlineTest(unittest.TestCase):
         from scensim_world_server import watchdog
         r, w = os.pipe()
         expired = []
+        release, closed = threading.Event(), threading.Event()
 
-        def feed():
+        def feed():   # the stream stays open until the test has seen watch return
             os.write(w, b"begin 0.3 hello request (frame 0)\nend\n")
             os.write(w, b"begin 0.3 step 2 (3 x 0.0166667 s at sim time 0.050 s)\n")
-            time.sleep(1.0)
+            release.wait(30)
+            closed.set()
             os.close(w)
         t = threading.Thread(target=feed)
         t.start()
-        with os.fdopen(r, "rb", buffering=0) as stream:
-            t0 = time.monotonic()
-            watchdog.watch(1234, stream, expire=lambda *a: expired.append(a))
-            took = time.monotonic() - t0
-        t.join()
+        try:
+            with os.fdopen(r, "rb", buffering=0) as stream:
+                watchdog.watch(1234, stream, expire=lambda *a: expired.append(a))
+            # at the deadline, not at the end of the stream (issue 237: the path, not a
+            # stopwatch)
+            self.assertFalse(closed.is_set())
+        finally:
+            release.set()
+            t.join()
         self.assertEqual(len(expired), 1)
         parent, label, elapsed, deadline = expired[0]
         self.assertEqual((parent, label, deadline),
                          (1234, "step 2 (3 x 0.0166667 s at sim time 0.050 s)", 0.3))
         self.assertGreaterEqual(elapsed, 0.3)
-        self.assertLess(took + LOAD_SLACK, 0.9)  # at the deadline, not at the end of the stream
 
     def test_the_child_returns_when_the_world_server_closes_the_pipe(self):
         from scensim_world_server import watchdog
         r, w = os.pipe()
         os.write(w, b"begin 30 step 1 (x)\n")
         os.close(w)
+        # it returns at the close: waiting out the 30 s block would expire it, a failure
         with os.fdopen(r, "rb", buffering=0) as stream:
-            t0 = time.monotonic()
             watchdog.watch(1234, stream, expire=lambda *a: self.fail("expired"))
-        self.assertLess(time.monotonic() - t0 + LOAD_SLACK, 2)
 
     def test_off_means_no_child(self):
         dog = StepWatchdog(None)
@@ -995,8 +995,9 @@ class RequestDeadlineTest(unittest.TestCase):
         path = os.path.join(d, "kit.log")
         r, w = os.pipe()
         fatal = []
+        release, closed = threading.Event(), threading.Event()
 
-        def feed():
+        def feed():   # the stream stays open until the test has seen watch return
             os.write(w, f"log\t] [Fatal] [\t{path}\n".encode())
             time.sleep(0.3)
             with open(path, "a") as f:
@@ -1004,20 +1005,23 @@ class RequestDeadlineTest(unittest.TestCase):
                 f.flush()
                 time.sleep(0.6)
                 f.write("[2ms] [Fatal] [omni.rtx] Out of resource descriptors!\n")
-            time.sleep(3.0)
+            release.wait(30)
+            closed.set()
             os.close(w)
         t = threading.Thread(target=feed)
         t.start()
-        with os.fdopen(r, "rb", buffering=0) as stream:
-            t0 = time.monotonic()
-            watchdog.watch(1234, stream, expire=lambda *a: self.fail("expired"),
-                           fatal=lambda *a: fatal.append(a))
-            took = time.monotonic() - t0
-        t.join()
+        try:
+            with os.fdopen(r, "rb", buffering=0) as stream:
+                watchdog.watch(1234, stream, expire=lambda *a: self.fail("expired"),
+                               fatal=lambda *a: fatal.append(a))
+            # at the line, not at the end of the stream (issue 237: the path, not a stopwatch)
+            self.assertFalse(closed.is_set())
+        finally:
+            release.set()
+            t.join()
         shutil.rmtree(d)
         self.assertEqual(fatal, [(1234, path, "[2ms] [Fatal] [omni.rtx] Out of resource "
                                               "descriptors!")])
-        self.assertLess(took + LOAD_SLACK, 2.5)  # at the line, not at the end of the stream
 
     def test_a_watched_log_without_a_fatal_line_ends_nothing(self):
         from scensim_world_server import watchdog
