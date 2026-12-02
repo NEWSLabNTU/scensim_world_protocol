@@ -1404,9 +1404,11 @@ mod tests {
     }
 
     /// Issue 246 (b): SSv2 has stopped the body (no twist) and it is within
-    /// [`STOP_DEADBAND_M`] of SSv2's pose: it is commanded to stand, not chased onto the pose,
-    /// so its measured velocity is SSv2's 0 at once (the P term chasing a 0.014 m residual
-    /// read 0.067, 0.049, 0.037 m/s for seven frames on platoon_town01).
+    /// [`STOP_DEADBAND_M`] of SSv2's pose: the CARLA world server commands it to stand
+    /// ([`stand_when_stopped`]), not chased onto the pose, so its measured velocity is SSv2's 0
+    /// at once (the P term chasing a 0.014 m residual read 0.067, 0.049, 0.037 m/s for seven
+    /// frames on platoon_town01). The law itself (`command`) still chases: the bridge's own
+    /// tracking (TRACKED_MOTION) is unchanged (133: CARLA only).
     #[test]
     fn a_stopped_target_within_the_deadband_is_not_chased() {
         let t = Target {
@@ -1415,23 +1417,32 @@ mod tests {
             yaw_rate_deg: 0.0,
             ..cruising()
         };
+        let stand = |c: &Current| {
+            let law = command(&t, c, DT, VEHICLE_GAINS, Some(MODEL3), true);
+            track(stand_when_stopped(law, &t, c, DT))
+        };
         let mut c = on_track(&t);
         c.x += 0.0138;
-        let (vx, vy, _, _) = track(command(&t, &c, DT, VEHICLE_GAINS, Some(MODEL3), true));
+        let (vx, _, _, _) = track(command(&t, &c, DT, VEHICLE_GAINS, Some(MODEL3), true));
+        assert!(close(vx, -0.0138 * VEHICLE_GAINS.position), "the law chases: {vx}");
+        let (vx, vy, _, _) = stand(&c);
         assert_eq!((vx, vy), (0.0, 0.0));
         c.x = t.x + STOP_DEADBAND_M * 0.99;
-        let (vx, vy, _, _) = track(command(&t, &c, DT, VEHICLE_GAINS, Some(MODEL3), true));
+        let (vx, vy, _, _) = stand(&c);
         assert_eq!((vx, vy), (0.0, 0.0));
         // Beyond it, it is still brought onto SSv2's pose.
         c.x = t.x + 0.2;
-        let (vx, _, _, _) = track(command(&t, &c, DT, VEHICLE_GAINS, Some(MODEL3), true));
+        let (vx, _, _, _) = stand(&c);
         assert!(close(vx, -0.2 * VEHICLE_GAINS.position), "{vx}");
         // A moving target is tracked as before, however small the error.
         let m = cruising();
         let mut c = on_track(&m);
         c.x += 0.01;
-        let (vx, _, _, _) = track(command(&m, &c, DT, VEHICLE_GAINS, Some(MODEL3), true));
-        assert!(close(vx, -8.0 - 0.01 * VEHICLE_GAINS.position), "{vx}");
+        let law = command(&m, &c, DT, VEHICLE_GAINS, Some(MODEL3), true);
+        assert_eq!(stand_when_stopped(law, &m, &c, DT), law);
+        // A snap is left alone.
+        let snap = start_snap(&m, DT);
+        assert_eq!(stand_when_stopped(snap, &t, &on_track(&t), DT), snap);
     }
 
     /// Issue 246 (a): on the first frame SSv2 passes a held body's twist (its NPC logic has
