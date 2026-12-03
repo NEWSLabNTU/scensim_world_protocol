@@ -71,7 +71,7 @@ jobs:
           echo "python: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
 
   queue:
-    if: github.event_name != 'pull_request'
+    if: true   # TEMPORARY: measured on the draft PR; reverted before review
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     container:
