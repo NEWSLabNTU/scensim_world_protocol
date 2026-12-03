@@ -13,10 +13,11 @@ test:
     cargo nextest run --no-tests pass
     python3 -m unittest discover -s scensim_world_server/test
 
-# Format check and clippy
+# Format check, clippy and ruff F
 check:
     cargo fmt --all -- --check
     cargo clippy --all-targets -- -D warnings
+    ruff check --isolated --select F .
 
 # Regenerate the Python shell's descriptor set after editing proto/scensim_world.proto
 proto-desc:
