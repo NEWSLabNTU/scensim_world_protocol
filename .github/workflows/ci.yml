@@ -4,7 +4,7 @@
 #
 #   pull_request   the PR lane (`pr`), plain Ubuntu 22.04 runners with apt's protoc, libzmq and
 #                  Python zmq/protobuf (Humble's): the Rust crates' rustfmt, clippy and nextest
-#                  (`just check`, `just test`) and the Python server shell's unit tests
+#                  (`just check`, `just test`), ruff F over the Python and the server shell's unit tests
 #   merge_group    the queue lane (`queue`): `colcon build` as a workspace builds the packages,
 #                  then `just test`, in ghcr.io/newslabntu/scensim-ci (ROS 2 Humble)
 #   schedule, workflow_dispatch   both lanes, not required
@@ -64,6 +64,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: apt
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends python3-zmq python3-protobuf
+      - name: ruff F
+        run: |
+          set -e
+          # pyflakes over every Python file here (unused imports and variables, redefinitions,
+          # undefined names); ruff at the version scensim's CI image pins
+          python3 -m pip install -q --user "ruff==0.16.10"
+          ~/.local/bin/ruff check --isolated --select F --output-format github .
       - name: The server shell's unit tests
         run: |
           start=$(date +%s)
