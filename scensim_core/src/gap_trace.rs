@@ -69,6 +69,10 @@ pub struct RoadConditionApplied {
     pub wetness: String,
     /// The zones the condition named (`ROAD_ZONES`), by id; empty otherwise.
     pub zones: BTreeMap<String, ZoneApplied>,
+    /// The named surface map in use, "" for the map's own (`SURFACE_MAP_APPLIED`, scensim #30;
+    /// additive); absent from a server without the capability.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub surface_map: Option<String>,
 }
 
 /// One zone's applied road state (`ZoneApplied`): its class, wetness, water depth (null: none
