@@ -383,6 +383,41 @@ class ServerTest(unittest.TestCase):
         self.assertEqual((a.sun.azimuth, a.sun.elevation), (1.0, 0.2))
         self.assertFalse(a.HasField("precipitation"))
 
+    def test_a_world_with_the_surface_map_read_back_names_the_map_it_applies(self):
+        """scensim #30: SURFACE_MAP_APPLIED adds the named map in use (`scensim.surface_map`) to
+        the road read-back, "" for the map's own surfaces; a world without it leaves the field
+        unset, whatever its read-back says, so an old server stays unverified."""
+        state = {"map": ""}
+
+        def set_road_condition(friction_scale, wetness, properties):
+            state["map"] = properties.get("scensim.surface_map", "")
+
+        def applied_road_condition(zone_ids):
+            return {"friction_scale_factor": 1.0, "wetness": "dry", "zones": {},
+                    "surface_map": state["map"]}
+        self.world.set_road_condition = set_road_condition
+        self.world.applied_road_condition = applied_road_condition
+        named = pb.RoadCondition(friction_scale_factor=1.0)
+        named.properties["scensim.surface_map"] = "mud"
+        own = pb.RoadCondition(friction_scale_factor=1.0)
+
+        self.world.capabilities = ("ROAD_CONDITION", "ROAD_CONDITION_APPLIED",
+                                   "SURFACE_MAP_APPLIED")
+        server = WorldServer(self.world, clock=self.clock)
+        hello(server)
+        r = call(server, set_road_condition=pb.SetRoadCondition(road_condition=named))
+        self.assertTrue(r.ok, r.error)
+        self.assertEqual(r.road_condition.surface_map, "mud")
+        r = call(server, set_road_condition=pb.SetRoadCondition(road_condition=own))
+        self.assertEqual(r.road_condition.surface_map, "")
+
+        self.world.capabilities = ("ROAD_CONDITION", "ROAD_CONDITION_APPLIED")
+        server = WorldServer(self.world, clock=self.clock)
+        hello(server)
+        r = call(server, set_road_condition=pb.SetRoadCondition(road_condition=named))
+        self.assertTrue(r.ok, r.error)
+        self.assertEqual(r.road_condition.surface_map, "")   # not declared: says nothing
+
     def test_a_world_with_the_road_read_back_answers_what_it_applies(self):
         """092 K9f-a, 086 C7: ROAD_CONDITION_APPLIED answers SetRoadCondition with the world's
         own road state, and the zones the condition named; a world without it answers ok
