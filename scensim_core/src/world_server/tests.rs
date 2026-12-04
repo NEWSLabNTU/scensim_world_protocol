@@ -101,6 +101,8 @@ impl World for Fake {
             friction_scale_factor: f,
             wetness: w,
             zones: Default::default(),
+            // the fake's named map, whatever it declares (scensim #30)
+            surface_map: "mud".into(),
         })
     }
     fn initial_speed_taken(&mut self, handle: u32, speed: f64) -> WorldResult<()> {
@@ -651,6 +653,40 @@ fn issue_161_the_step_after_a_road_condition_carries_its_read_back() {
     assert!((a.friction_scale_factor - 0.85).abs() < 1e-9, "{a:?}");
     assert!(r.environment_applied.is_none());
     assert!(step(&mut s).road_condition_applied.is_none());
+}
+
+/// scensim #30: SURFACE_MAP_APPLIED lets the world's named map through, in the reply and the
+/// step's read-back; without it the shell leaves the field unset, whatever the world says.
+#[test]
+fn the_surface_map_reaches_the_bridge_only_with_its_capability() {
+    let rc = || {
+        wire::request::Request::SetRoadCondition(wire::SetRoadCondition {
+            road_condition: Some(wire::RoadCondition {
+                friction_scale_factor: 1.0,
+                ..Default::default()
+            }),
+        })
+    };
+    let map_of = |r: wire::Reply| match r.reply {
+        Some(wire::reply::Reply::RoadCondition(a)) => a.surface_map,
+        other => panic!("{other:?}"),
+    };
+    let base = [
+        wire::Capability::RoadCondition,
+        wire::Capability::RoadConditionApplied,
+        wire::Capability::ReadbackAfterStep,
+    ];
+    let mut s = shell([&base[..], &[wire::Capability::SurfaceMapApplied]].concat());
+    hello(&mut s, 1, false);
+    assert_eq!(map_of(call(&mut s, 1, rc())), "mud");
+    assert_eq!(
+        step(&mut s).road_condition_applied.unwrap().surface_map,
+        "mud"
+    );
+    let mut s = shell(base.to_vec());
+    hello(&mut s, 1, false);
+    assert_eq!(map_of(call(&mut s, 1, rc())), "");
+    assert_eq!(step(&mut s).road_condition_applied.unwrap().surface_map, "");
 }
 
 fn initial_speed(shell: &mut Shell<Fake>, handle: u32, speed: f64) -> wire::Reply {

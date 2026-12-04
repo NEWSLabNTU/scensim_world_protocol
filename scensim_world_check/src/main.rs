@@ -1915,6 +1915,34 @@ mod tests {
         );
     }
 
+    /// scensim #30: SURFACE_MAP_APPLIED needs ROAD_CONDITION_APPLIED, and a server declaring it
+    /// reads back "" for a condition that names no map (it runs on its map's own surfaces).
+    #[test]
+    fn surface_map_applied_needs_the_road_read_back_and_reads_empty_without_a_map() {
+        use wire::Capability as C;
+        let caps = |c: &[C]| {
+            let v = c.to_vec();
+            move |x: C| v.contains(&x)
+        };
+        let full = [C::RoadCondition, C::RoadConditionApplied, C::SurfaceMapApplied];
+        assert!(road_capabilities(caps(&full)).is_ok());
+        let e = road_capabilities(caps(&[C::RoadCondition, C::SurfaceMapApplied])).unwrap_err();
+        assert!(
+            e.contains("SURFACE_MAP_APPLIED without ROAD_CONDITION_APPLIED"),
+            "{e}"
+        );
+        let e = road_capabilities(caps(&[C::RoadZones])).unwrap_err();
+        assert!(e.contains("ROAD_ZONES without ROAD_CONDITION_APPLIED"), "{e}");
+        assert!(road_capabilities(caps(&[])).is_ok());
+        let reply = |m: &str| wire::RoadConditionReply {
+            surface_map: m.into(),
+            ..Default::default()
+        };
+        assert!(surface_map_unnamed(&reply("")).is_ok());
+        let e = surface_map_unnamed(&reply("mud")).unwrap_err();
+        assert!(e.contains("\"mud\""), "{e}");
+    }
+
     /// The tracked body's motion is measured along its own yaw, so a yawed spot works.
     #[test]
     fn the_tracked_motion_is_measured_along_its_yaw() {
