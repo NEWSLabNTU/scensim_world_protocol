@@ -20,6 +20,8 @@ struct Fake {
     initial_speeds: Vec<(u32, f64, u32)>,
     /// (handle, speed, the steps run when the shell took it)
     taken: Vec<(u32, f64, u32)>,
+    /// What `load_world` reports it seeded from (scensim #29); empty: "none"
+    seed_source: String,
 }
 
 impl World for Fake {
@@ -37,6 +39,12 @@ impl World for Fake {
         Ok(wire::LoadWorldReply {
             sim_time_ns: 7,
             episode_id: 1,
+            seed: 0,
+            seed_source: if self.seed_source.is_empty() {
+                "none".into()
+            } else {
+                self.seed_source.clone()
+            },
         })
     }
     fn spawn(&mut self, handle: u32, _r: &wire::Spawn) -> WorldResult<wire::Body> {
@@ -845,4 +853,28 @@ fn the_world_hears_of_a_start_speed_when_the_shell_takes_it() {
     // refused requests never reach it
     assert!(!initial_speed(&mut s, 1, 7.5).ok);
     assert_eq!(s.world.taken.len(), 1);
+}
+
+/// scensim #29: the shell passes the world's seed report on, and refuses one it cannot read,
+/// by name, as the Python shell does.
+#[test]
+fn a_seed_report_is_passed_on_and_an_unknown_source_refused() {
+    let mut s = shell(vec![]);
+    hello(&mut s, 1, false);
+    let r = call(
+        &mut s,
+        1,
+        wire::request::Request::LoadWorld(Default::default()),
+    );
+    match r.reply {
+        Some(wire::reply::Reply::LoadWorld(l)) => assert_eq!(l.seed_source, "none"),
+        other => panic!("{other:?}"),
+    }
+    s.world.seed_source = "dice".into();
+    let r = call(
+        &mut s,
+        1,
+        wire::request::Request::LoadWorld(Default::default()),
+    );
+    assert!(!r.ok && r.error.contains("seed_source"), "{}", r.error);
 }
