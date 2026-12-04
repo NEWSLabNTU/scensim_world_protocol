@@ -51,7 +51,8 @@
 // `ROAD_CONDITION_APPLIED` sends the reply, and the bridge reads it only from one; only one
 // declaring `ROAD_ZONES` fills its zones. Nor do scensim issue 161's `StepReply` read-backs: only
 // a server declaring `READBACK_AFTER_STEP` fills them. Nor does 161's range check: a value
-// outside `ScenarioWeather`'s ranges was never one the protocol defined.)
+// outside `ScenarioWeather`'s ranges was never one the protocol defined. Nor does scensim #30's
+// `RoadConditionReply.surface_map`: only a server declaring `SURFACE_MAP_APPLIED` fills it.)
 
 syntax = "proto3";
 
@@ -141,6 +142,10 @@ enum Capability {
   // is given, along its spawn heading, from its start (a vehicle's wheels spinning to match),
   // instead of at rest.
   CAPABILITY_INITIAL_SPEED = 16;
+  // `RoadConditionReply.surface_map` (scensim #30): the named surface map the world applies
+  // after a `SetRoadCondition` (its `scensim.surface_map` property), read from the server's
+  // state. Needs `ROAD_CONDITION_APPLIED`.
+  CAPABILITY_SURFACE_MAP_APPLIED = 17;
 }
 
 // Who sends a request: what the owner lease is checked against.
@@ -678,6 +683,10 @@ message RoadConditionReply {
   double friction_scale_factor = 1;
   string wetness = 2;
   map<string, ZoneApplied> zones = 3;
+  // With `SURFACE_MAP_APPLIED` (scensim #30): the named map in use after this condition, read
+  // from the server's state, not echoed; "" when the world runs on its map's own surfaces.
+  // Without the capability: unset, and it says nothing.
+  string surface_map = 4;
 }
 
 // SSv2's `UpdateEnvironment` weather and time of day (OpenSCENARIO `Weather`, `TimeOfDay`;

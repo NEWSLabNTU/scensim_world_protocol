@@ -118,7 +118,9 @@ class World:
         read back from the simulator: ``{"friction_scale_factor": float, "wetness": level,
         "zones": {id: {"surface_class", "wetness", "water_depth" (None: none), "mu"}}}``, the
         zones those of `zone_ids` (the ones the condition named; only with ``ROAD_ZONES``).
-        Asked right after each `set_road_condition`."""
+        With ``SURFACE_MAP_APPLIED`` (scensim #30) also ``"surface_map"``: the named map in use
+        (its ``scensim.surface_map``), "" for the map's own surfaces. Asked right after each
+        `set_road_condition`."""
         raise NotImplementedError("this simulator has no road condition read-back")
 
     def set_weather(self, preset, parameters):
