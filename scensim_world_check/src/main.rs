@@ -59,6 +59,8 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(300);
 const SPAWN_TIMEOUT: Duration =
     Duration::from_secs(scensim_core::config::DEFAULT_LOAD_TIMEOUT_SECONDS);
 const STEP: f64 = 0.05;
+/// The run seed the conformance load carries (scensim #29); any value a config is unlikely to hold.
+const CONFORMANCE_SEED: u64 = 290_029;
 
 fn usage() -> ExitCode {
     eprintln!(
@@ -350,6 +352,32 @@ fn load_request(
         map_origin: v3(ox, oy, oz),
         step_time: STEP,
         realtime_factor: 1.0,
+        seed: CONFORMANCE_SEED,
+        has_seed: true,
+    }
+}
+
+/// What the server says it seeded from after a load that carried `sent` (scensim #29): the
+/// run's seed (`run`, the same value: it wins over the server's config), or `none` (it draws
+/// nothing at random). `config` means it ignored the run's; an empty source, that it does not
+/// report.
+fn seed_check(sent: u64, l: &wire::LoadWorldReply) -> Result<String, String> {
+    match l.seed_source.as_str() {
+        "run" if l.seed == sent => Ok(format!("seed {sent} from the run")),
+        "run" => Err(format!(
+            "sent seed {sent}, but the server applied {}",
+            l.seed
+        )),
+        "none" => Ok("draws nothing at random".to_string()),
+        "config" => Err(format!(
+            "the server seeded from its config ({}), but the run's seed {sent} must win",
+            l.seed
+        )),
+        "" => Err(
+            "the server does not report the seed it applied (LoadWorldReply.seed_source)"
+                .to_string(),
+        ),
+        other => Err(format!("seed_source {other:?}: one of run, config, none")),
     }
 }
 
@@ -757,6 +785,10 @@ fn conformance(
                         l.sim_time_ns, l.episode_id
                     ))
                 },
+            );
+            r.check(
+                "the run's seed is applied and reported",
+                seed_check(CONFORMANCE_SEED, &l),
             );
             (l.sim_time_ns, l.episode_id)
         }

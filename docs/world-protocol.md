@@ -145,9 +145,15 @@ not `ready` refuses it.
 | `signals` | the map's traffic signals (only to a `SIGNALS` server); every lamp green until `SetSignals` |
 | `map_dir`, `lanelet2_map_path`, `map_origin` | SSv2's map, for a server that reads map files |
 | `step_time`, `realtime_factor` | SSv2's `Initialize` |
+| `seed`, `has_seed` | the run's world seed (the sample record's), when `has_seed`: the server seeds whatever it draws at random from it, and it wins over the server's own config. 0 is a seed (scensim #29) |
 
 The reply carries the time the first step starts from (`sim_time_ns`) and the episode the
-load began (`episode_id`); see "Time and episodes".
+load began (`episode_id`); see "Time and episodes". It also says what the server seeded from:
+`seed_source` is `run` (the request's `seed`), `config` (its own: the request had none) or
+`none` (it draws nothing at random), and `seed` is the value. Empty means a server that does
+not say; `scensim_world_check conformance` sends a seed and fails a server that does not report
+it, or that kept its config's. In the Python shell, `World.load` returns
+`{"seed": ..., "seed_source": ...}`, and the shell refuses any other source by name.
 
 ### Spawn -> SpawnReply
 
