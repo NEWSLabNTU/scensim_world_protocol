@@ -1379,6 +1379,8 @@ mod tests {
                 },
             )]
             .into(),
+            // a server without SURFACE_MAP_APPLIED: no key (scensim #30)
+            surface_map: None,
         };
         t.road_condition(
             2,
@@ -1387,7 +1389,12 @@ mod tests {
             Some(applied.clone()),
             false,
         );
-        t.road_condition(2, 1_000_100_000_000, sent, Some(applied), true);
+        // scensim #30: with SURFACE_MAP_APPLIED, the named map in use
+        let named = RoadConditionApplied {
+            surface_map: Some("mud".into()),
+            ..applied
+        };
+        t.road_condition(2, 1_000_100_000_000, sent, Some(named), true);
         // Staged but never ticked: replaced, then left at the end.
         t.stage_frame(3, vec![]);
         t.end_episode();
@@ -1435,6 +1442,7 @@ mod tests {
                                                   "water_depth": null, "mu": 0.265}}}})
         );
         assert_eq!(v[12]["after_step"], true);
+        assert_eq!(v[12]["applied"]["surface_map"], "mud");
         // Slots in header order.
         assert_eq!(v[1]["index"], 0);
         assert_eq!(v[2]["index"], 1);
