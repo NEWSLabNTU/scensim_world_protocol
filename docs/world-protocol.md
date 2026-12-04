@@ -106,6 +106,7 @@ shells do this for you).
 | `ROAD_CONDITION_APPLIED` | reads the road state back after each `SetRoadCondition`; needs `ROAD_CONDITION` | `RoadConditionReply` |
 | `READBACK_AFTER_STEP` | reads the weather or road state back again after the first step that follows a send, the simulator's tick done (scensim issue 161); needs `ENVIRONMENT_APPLIED` or `ROAD_CONDITION_APPLIED` | `StepReply.environment_applied`, `StepReply.road_condition_applied` |
 | `COMMANDS` | moves `COMMANDED` bodies by a behaviour model's kinematic commands, which reach it with its tick gate's acknowledgements, and reads each back with the frame its command answered; needs `READS_BACK` | `Motion.COMMANDED`; `ReadBack.cmd_frame`, `EntityState.cmd_frame`, `StepReply.command_counts` |
+| `SURFACE_MAP_APPLIED` | names the surface map in use in the road read-back: the scenario's `scensim.surface_map`, read from the server's state, "" for the map's own (scensim #30); needs `ROAD_CONDITION_APPLIED`; a server without it leaves the field unset | `RoadConditionReply.surface_map` |
 | `INITIAL_SPEED` | starts a body it moves (`EXTERNAL`, `AUTOPILOT`, `COMMANDED`) at the speed `SetInitialSpeed` gives, along its spawn heading, from its start (the first step after its spawn once SSv2's NPC logic has started), a vehicle's wheels spinning to match (scensim issue 204) | `SetInitialSpeed` |
 
 A `Spawn` with `motion: TRACKED` needs `TRACKED_MOTION` or `TRACKS_TARGETS`; `AUTOPILOT`
@@ -305,7 +306,9 @@ wetness, water depth when it has one, and mu, the class's mu times the wetness f
 scale), empty otherwise (scensim roadmap 092 K9f-a, 086 C7). A zone the condition did not name is
 as the map has it and is not listed. CARLA 0.9.16 offers the read-back without zones (086 C7:
 its friction trigger reaches every car of a blueprint, and a per-wheel physics apply steps the
-car); Isaac offers both.
+car); Isaac offers both. With `SURFACE_MAP_APPLIED` the reply also names the surface map in use,
+`surface_map`: the scenario's `scensim.surface_map` as the server holds it, "" for the map's own
+(scensim #30). Isaac offers it; CARLA, with no named maps, does not, and the field stays unset.
 
 ### SetEnvironment (`ENVIRONMENT`)
 
