@@ -2,6 +2,9 @@ use std::io::Result;
 
 fn main() -> Result<()> {
     let proto_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../proto");
+    // The protos live outside this package: without this, cargo reruns the script only when a
+    // file of the package changes, and an edited proto keeps its old Rust (scensim #123).
+    println!("cargo:rerun-if-changed={proto_dir}");
 
     let protos = &[
         format!("{proto_dir}/simulation_api_schema.proto"),
