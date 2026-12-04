@@ -1300,6 +1300,15 @@ fn conformance(
                 Err(e) => Err(e),
             },
         );
+        if applied && has(wire::Capability::SurfaceMapApplied) {
+            r.check(
+                "a condition naming no map reads back no map (SURFACE_MAP_APPLIED)",
+                match call(&mut c, road(1.0, "dry", &[]), TIMEOUT * 5).map(|x| x.reply) {
+                    Ok(Some(wire::reply::Reply::RoadCondition(a))) => surface_map_unnamed(&a),
+                    other => Err(format!("SURFACE_MAP_APPLIED, but the reply is {other:?}")),
+                },
+            );
+        }
         if applied {
             // every wetness level at scale 1, and 0.8 at wetWithPuddles: read back, not echoed
             // (086 C7's acceptance)
@@ -1374,30 +1383,9 @@ fn conformance(
     } else {
         r.skip("road condition", "no ROAD_CONDITION");
     }
-    // 092 K9f-a, 086 C7: ROAD_ZONES needs ROAD_CONDITION_APPLIED, which needs ROAD_CONDITION
     r.check(
         "the road capabilities come with what they need",
-        match (
-            has(wire::Capability::RoadCondition),
-            has(wire::Capability::RoadConditionApplied),
-            has(wire::Capability::RoadZones),
-        ) {
-            (_, _, true) if !has(wire::Capability::RoadConditionApplied) => {
-                Err("ROAD_ZONES without ROAD_CONDITION_APPLIED".into())
-            }
-            (false, true, _) => Err("ROAD_CONDITION_APPLIED without ROAD_CONDITION".into()),
-            // scensim issue 161
-            _ if has(wire::Capability::ReadbackAfterStep)
-                && !has(wire::Capability::EnvironmentApplied)
-                && !has(wire::Capability::RoadConditionApplied) =>
-            {
-                Err(
-                    "READBACK_AFTER_STEP without ENVIRONMENT_APPLIED or ROAD_CONDITION_APPLIED"
-                        .into(),
-                )
-            }
-            _ => Ok(String::new()),
-        },
+        road_capabilities(has),
     );
     if has(wire::Capability::Environment) {
         use wire::scenario_weather as sw;
@@ -1888,6 +1876,41 @@ fn rtt(endpoint: &str, n: usize, gap: Duration) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// 092 K9f-a, 086 C7: ROAD_ZONES needs ROAD_CONDITION_APPLIED, which needs ROAD_CONDITION;
+/// scensim issue 161: READBACK_AFTER_STEP needs a read-back; scensim #30: SURFACE_MAP_APPLIED
+/// needs ROAD_CONDITION_APPLIED.
+fn road_capabilities(has: impl Fn(wire::Capability) -> bool) -> Result<String, String> {
+    use wire::Capability as C;
+    if has(C::RoadZones) && !has(C::RoadConditionApplied) {
+        return Err("ROAD_ZONES without ROAD_CONDITION_APPLIED".into());
+    }
+    if has(C::SurfaceMapApplied) && !has(C::RoadConditionApplied) {
+        return Err("SURFACE_MAP_APPLIED without ROAD_CONDITION_APPLIED".into());
+    }
+    if has(C::RoadConditionApplied) && !has(C::RoadCondition) {
+        return Err("ROAD_CONDITION_APPLIED without ROAD_CONDITION".into());
+    }
+    if has(C::ReadbackAfterStep) && !has(C::EnvironmentApplied) && !has(C::RoadConditionApplied) {
+        return Err(
+            "READBACK_AFTER_STEP without ENVIRONMENT_APPLIED or ROAD_CONDITION_APPLIED".into(),
+        );
+    }
+    Ok(String::new())
+}
+
+/// scensim #30: a condition that names no surface map leaves a SURFACE_MAP_APPLIED server on
+/// its map's own surfaces, read back as "".
+fn surface_map_unnamed(a: &wire::RoadConditionReply) -> Result<String, String> {
+    if a.surface_map.is_empty() {
+        Ok("no map named: \"\"".into())
+    } else {
+        Err(format!(
+            "a condition naming no map read back surface_map {:?}, not \"\"",
+            a.surface_map
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1924,7 +1947,11 @@ mod tests {
             let v = c.to_vec();
             move |x: C| v.contains(&x)
         };
-        let full = [C::RoadCondition, C::RoadConditionApplied, C::SurfaceMapApplied];
+        let full = [
+            C::RoadCondition,
+            C::RoadConditionApplied,
+            C::SurfaceMapApplied,
+        ];
         assert!(road_capabilities(caps(&full)).is_ok());
         let e = road_capabilities(caps(&[C::RoadCondition, C::SurfaceMapApplied])).unwrap_err();
         assert!(
@@ -1932,7 +1959,10 @@ mod tests {
             "{e}"
         );
         let e = road_capabilities(caps(&[C::RoadZones])).unwrap_err();
-        assert!(e.contains("ROAD_ZONES without ROAD_CONDITION_APPLIED"), "{e}");
+        assert!(
+            e.contains("ROAD_ZONES without ROAD_CONDITION_APPLIED"),
+            "{e}"
+        );
         assert!(road_capabilities(caps(&[])).is_ok());
         let reply = |m: &str| wire::RoadConditionReply {
             surface_map: m.into(),

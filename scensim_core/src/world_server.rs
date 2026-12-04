@@ -141,7 +141,8 @@ pub trait World {
     /// `ROAD_CONDITION_APPLIED`: the road state the world applies now, read back from the
     /// simulator, for the world-wide part and (with `ROAD_ZONES`) every zone `request` named
     /// (092 K9f-a, 086 C7). Asked right after each `set_road_condition` by a server declaring
-    /// the capability.
+    /// the capability. With `SURFACE_MAP_APPLIED` (scensim #30) its `surface_map` names the
+    /// map in use, "" for the map's own surfaces; without it the shell clears the field.
     fn applied_road_condition(
         &mut self,
         _request: &wire::RoadCondition,
@@ -337,6 +338,15 @@ impl<W: World> Shell<W> {
         self.capabilities.contains(&(c as i32))
     }
 
+    /// scensim #30: a world's named surface map reaches the bridge only from a server declaring
+    /// `SURFACE_MAP_APPLIED`; without it the field is unset, whatever the world filled in.
+    fn surface_map_gated(&self, mut a: wire::RoadConditionReply) -> wire::RoadConditionReply {
+        if !self.offers(wire::Capability::SurfaceMapApplied) {
+            a.surface_map.clear();
+        }
+        a
+    }
+
     /// `READBACK_AFTER_STEP` (scensim issue 161): into a step's reply, after the simulator's
     /// tick, the read-back of a `SetEnvironment` or `SetRoadCondition` sent since the last step.
     fn read_back_after_step(&mut self, reply: &mut wire::StepReply) -> WorldResult<()> {
@@ -352,7 +362,7 @@ impl<W: World> Shell<W> {
                         ),
                         fatal: r.fatal,
                     })?;
-                reply.road_condition_applied = Some(applied);
+                reply.road_condition_applied = Some(self.surface_map_gated(applied));
             }
         }
         if std::mem::take(&mut self.environment_sent)
@@ -714,7 +724,7 @@ impl<W: World> Shell<W> {
                 }
                 if self.offers(wire::Capability::RoadConditionApplied) {
                     let applied = self.world.applied_road_condition(&rc)?;
-                    ok(Some(R::RoadCondition(applied)))
+                    ok(Some(R::RoadCondition(self.surface_map_gated(applied))))
                 } else {
                     ok(None)
                 }

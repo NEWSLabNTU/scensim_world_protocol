@@ -502,9 +502,13 @@ class WorldServer:
             if z.get("water_depth") is not None:
                 za.water_depth = float(z["water_depth"])
             zones[zid] = za
-        return pb.RoadConditionReply(
+        reply = pb.RoadConditionReply(
             friction_scale_factor=float(a["friction_scale_factor"]), wetness=a["wetness"],
             zones=zones)
+        if self.offers("SURFACE_MAP_APPLIED"):
+            # scensim #30: the map in use; a world without the capability says nothing
+            reply.surface_map = str(a.get("surface_map") or "")
+        return reply
 
     def _set_environment(self, req):
         if not self.offers("ENVIRONMENT"):
