@@ -1916,6 +1916,30 @@ mod tests {
     use super::*;
     use scensim_core::config::WorldConfig;
 
+    /// scensim #29: the conformance load carries a run seed, and the server reports the seed it
+    /// applied. The run's seed wins over the server's config; a server that draws nothing at
+    /// random says `none`; one that says nothing fails.
+    #[test]
+    fn the_load_carries_a_seed_and_the_reply_must_report_it() {
+        let l = load_request("m.osm", "m", &world_file::WorldFile::default(), &[]);
+        assert!(l.has_seed);
+        assert_eq!(l.seed, CONFORMANCE_SEED);
+        let reply = |seed: u64, source: &str| wire::LoadWorldReply {
+            seed,
+            seed_source: source.to_string(),
+            ..Default::default()
+        };
+        assert!(seed_check(CONFORMANCE_SEED, &reply(CONFORMANCE_SEED, "run")).is_ok());
+        assert!(seed_check(CONFORMANCE_SEED, &reply(0, "none")).is_ok());
+        let wrong = seed_check(CONFORMANCE_SEED, &reply(CONFORMANCE_SEED + 1, "run"));
+        assert!(wrong.unwrap_err().contains("applied"));
+        let config = seed_check(CONFORMANCE_SEED, &reply(42, "config"));
+        assert!(config.unwrap_err().contains("the run's seed"));
+        let silent = seed_check(CONFORMANCE_SEED, &reply(0, ""));
+        assert!(silent.unwrap_err().contains("does not report"));
+        assert!(seed_check(CONFORMANCE_SEED, &reply(1, "dice")).is_err());
+    }
+
     /// `--tracked X,Y,Z,YAW_DEG` (scensim issue 209): four numbers, or refused as `--slope` is;
     /// without it the spot is today's, (60, 0, 0.5) from the map origin, yaw 0.
     #[test]
