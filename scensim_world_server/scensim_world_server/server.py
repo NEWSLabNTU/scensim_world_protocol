@@ -108,6 +108,9 @@ def retired_property(name):
         return f"{name}: renamed {SCENSIM_PROPERTY_PREFIX}{rest} (roadmap 080, scensim)"
     return None
 
+# what a world reports it seeded from at a LoadWorld (scensim #29); "" : it does not say
+SEED_SOURCES = ("", "run", "config", "none")
+
 class RequestError(Exception):
     """A request the server refuses: the reply's error, the server goes on."""
 
@@ -260,7 +263,7 @@ class WorldServer:
         if not ready:
             raise RequestError(f"not ready to load a world: {why}")
         signals = [signal_dict(s) for s in req.signals] if self.offers("SIGNALS") else []
-        self.world.load(req.world, list(req.ground_paths), signals, request=req)
+        seed = self.world.load(req.world, list(req.ground_paths), signals, request=req) or {}
         self.entities.clear()
         self._forget_starts()
         self.pending.clear()
@@ -269,9 +272,17 @@ class WorldServer:
         if self.episode_id == 0 or req.world != self.loaded_world:
             self.episode_id += 1
             self.loaded_world = req.world
-        log.info("world %s loaded, episode %d", req.world or "(default)", self.episode_id)
+        # checked once the world is loaded and the bookkeeping matches it: a bad report is the
+        # world's bug, refused by name, not a half-loaded server
+        source = seed.get("seed_source", "")
+        if source not in SEED_SOURCES:
+            raise RequestError(f"the world reported seed_source {source!r}: one of "
+                               f"{', '.join(repr(x) for x in SEED_SOURCES)}")
+        log.info("world %s loaded, episode %d, seed %s", req.world or "(default)", self.episode_id,
+                 f"{seed.get('seed', 0)} ({source})" if source else "not reported")
         return pb.Reply(ok=True, load_world=pb.LoadWorldReply(
-            sim_time_ns=pb.sim_ns(self.sim_time), episode_id=self.episode_id))
+            sim_time_ns=pb.sim_ns(self.sim_time), episode_id=self.episode_id,
+            seed=int(seed.get("seed", 0)), seed_source=source))
 
     def _spawn(self, req):
         if req.name in self.entities.values():

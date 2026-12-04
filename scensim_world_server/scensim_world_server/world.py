@@ -52,7 +52,11 @@ class World:
         default) and remove every entity. `signals` are the map's traffic signals (dicts:
         ``way_id``, ``regulatory_element_ids``, ``opendrive_id``, ``position`` or None), every
         one green until set; empty unless `SIGNALS`. `request` is the `LoadWorld` itself, for
-        what else it carries (the map directory, the step time)."""
+        what else it carries (the map directory, the step time, the run's seed: `request.seed`
+        when `request.has_seed`, which wins over the world's own config, scensim #29).
+
+        May return ``{"seed": int, "seed_source": "run" | "config" | "none"}``, what it seeded
+        its randomness from (the reply reports it); None: it does not say."""
         raise NotImplementedError
 
     def spawn(self, handle, name, kind, subtype, center, dims, pose, model="", motion="KINEMATIC"):

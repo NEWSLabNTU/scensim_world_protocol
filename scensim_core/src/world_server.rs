@@ -54,6 +54,10 @@ pub type WorldResult<T> = Result<T, Refusal>;
 
 /// What a simulator implements to be driven over the world protocol. Handles are the
 /// shell's: unique over the process's life, checked before a world sees them.
+/// What a world may report it seeded from at a `LoadWorld` (scensim #29): the request's seed,
+/// its own config's, nothing drawn at random; empty, it does not say.
+pub const SEED_SOURCES: [&str; 4] = ["", "run", "config", "none"];
+
 pub trait World {
     /// `carla`, `isaac`, ...: the map directory's `<name>/world.yaml` is this server's.
     fn simulator_name(&self) -> &str;
@@ -568,6 +572,14 @@ impl<W: World> Shell<W> {
                 let reply = self.world.load_world(&req)?;
                 self.entities.clear();
                 self.forget_starts();
+                // scensim #29: what the world seeded from; checked once the bookkeeping matches
+                // the loaded world, so a bad report is refused by name, not a half-loaded shell
+                if !SEED_SOURCES.contains(&reply.seed_source.as_str()) {
+                    return Err(Refusal::new(format!(
+                        "the world reported seed_source {:?}: one of \"\", run, config, none",
+                        reply.seed_source
+                    )));
+                }
                 ok(Some(R::LoadWorld(reply)))
             }
             Q::Spawn(req) => {

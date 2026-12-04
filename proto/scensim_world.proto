@@ -52,7 +52,9 @@
 // declaring `ROAD_ZONES` fills its zones. Nor do scensim issue 161's `StepReply` read-backs: only
 // a server declaring `READBACK_AFTER_STEP` fills them. Nor does 161's range check: a value
 // outside `ScenarioWeather`'s ranges was never one the protocol defined. Nor does scensim #30's
-// `RoadConditionReply.surface_map`: only a server declaring `SURFACE_MAP_APPLIED` fills it.)
+// `RoadConditionReply.surface_map`: only a server declaring `SURFACE_MAP_APPLIED` fills it. Nor
+// does scensim #29's run seed: an older server ignores `LoadWorld.seed` and leaves
+// `LoadWorldReply.seed_source` empty, which says it does not report, never a seed.)
 
 syntax = "proto3";
 
@@ -208,6 +210,11 @@ message LoadWorld {
   // SSv2's `Initialize`.
   double step_time = 7;
   double realtime_factor = 8;
+  // The run's world seed (scensim #29: the sample record's `seeds.world`), when `has_seed`.
+  // The server seeds whatever it draws at random from it (CARLA: the Traffic Manager), and it
+  // wins over the server's own config; without one the server uses its config's. 0 is a seed.
+  uint64 seed = 9;
+  bool has_seed = 10;
 }
 
 message LoadWorldReply {
@@ -218,6 +225,11 @@ message LoadWorldReply {
   // one whenever the world was loaded anew. Every vehicle stack ends at an episode change
   // (roadmap 051).
   uint64 episode_id = 2;
+  // What the server applied (scensim #29): `seed_source` "run" (the request's `seed`), "config"
+  // (its own, the request had none) or "none" (it draws nothing at random; `seed` 0); `seed` the
+  // value for "run" and "config". Empty from a server that does not say.
+  uint64 seed = 3;
+  string seed_source = 4;
 }
 
 // One traffic light of the map: a Lanelet2 traffic light way and the lamp that shows it.
