@@ -613,6 +613,15 @@ message CommandCounts {
   // destroyed at, or the world's last step before a reset), dropped and never applied, each
   // (entity, frame) once: a datagram of an earlier body or run. Not a failure; a leak to see.
   uint64 stale = 4;
+  // Commands refused because another follower owns their entity: an entity's commands are
+  // taken only from the follower whose HELLO is newest among those commanding it (scensim
+  // #178), so a leftover process cannot move a run's body. Each (entity, frame, source) once.
+  // A failure of the harness: a lockstep run with any is not a valid run.
+  uint64 foreign = 5;
+  // Times an entity's owner changed to another follower (a newer HELLO from a follower that
+  // commands it): one in a clean run per commanded entity's first owner is not counted, only a
+  // change after that (scensim #178).
+  uint64 owner_changes = 6;
 }
 
 // SSv2's `UpdateStepTime`.

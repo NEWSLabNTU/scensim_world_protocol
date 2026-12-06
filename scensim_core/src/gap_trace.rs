@@ -312,6 +312,12 @@ pub struct CommandCounts {
     /// Commands it dropped as answering a frame at or before a floor (an earlier body's or
     /// run's), each (entity, frame) once.
     pub stale: u64,
+    /// Commands refused because another follower owns their entity (scensim #178).
+    #[serde(skip)]
+    pub foreign: u64,
+    /// Changes of an entity's owner after its first (scensim #178).
+    #[serde(skip)]
+    pub owner_changes: u64,
 }
 
 /// One entity in one frame line.
@@ -1210,6 +1216,8 @@ mod tests {
                 gate_misses: 2,
                 malformed: 0,
                 stale: 3,
+                foreign: 4,
+                owner_changes: 1,
             }),
             tick_mono_ns: Some(5_000_000_000),
             tick_return_mono_ns: Some(5_001_200_000),
@@ -1221,7 +1229,7 @@ mod tests {
                 "sim_time_ns": 1_000_350_000_000_i64, "wall_ns": 351_000_000_i64,
                 "npc_logic_started": true,
                 "commands": {"unknown_entity": 1, "gate_misses": 2, "malformed": 0,
-                    "stale": 3}, "tick_mono_ns": 5_000_000_000_i64,
+                    "stale": 3, "foreign": 4, "owner_changes": 1}, "tick_mono_ns": 5_000_000_000_i64,
                 "tick_return_mono_ns": 5_001_200_000_i64, "entities": {
                 "ego": {"ssv2": [1.0, 2.0, 0.0, 0.0, 0.0, 0.5],
                         "sim_pose": [1.1, 2.0, 0.03, 0.0, 0.0, 0.5], "velocity": [4.0, 0.0, 0.0],
