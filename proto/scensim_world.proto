@@ -618,9 +618,9 @@ message CommandCounts {
   // #178), so a leftover process cannot move a run's body. Each (entity, frame, source) once.
   // A failure of the harness: a lockstep run with any is not a valid run.
   uint64 foreign = 5;
-  // Times an entity's owner changed to another follower (a newer HELLO from a follower that
-  // commands it): one in a clean run per commanded entity's first owner is not counted, only a
-  // change after that (scensim #178).
+  // Times an entity that already had an owner passed to another follower: one that commands
+  // it and sent a newer HELLO (a leftover that reconnected, say). An entity's first owner is
+  // not a change; a clean run has none (scensim #178).
   uint64 owner_changes = 6;
 }
 
