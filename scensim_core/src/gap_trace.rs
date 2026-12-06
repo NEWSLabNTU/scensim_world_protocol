@@ -312,11 +312,10 @@ pub struct CommandCounts {
     /// Commands it dropped as answering a frame at or before a floor (an earlier body's or
     /// run's), each (entity, frame) once.
     pub stale: u64,
-    /// Commands refused because another follower owns their entity (scensim #178).
-    #[serde(skip)]
+    /// Commands refused because another follower owns their entity, each (entity, frame,
+    /// source) once (scensim #178).
     pub foreign: u64,
-    /// Changes of an entity's owner after its first (scensim #178).
-    #[serde(skip)]
+    /// Times an owned entity passed to another follower (scensim #178).
     pub owner_changes: u64,
 }
 
