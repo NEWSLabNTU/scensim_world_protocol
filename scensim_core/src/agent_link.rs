@@ -388,10 +388,16 @@ pub struct RelayConnection {
     stream: TcpStream,
     reader: BufReader<TcpStream>,
     next_id: u64,
+    version: u64,
 }
 
 impl RelayConnection {
     pub fn connect(address: &str) -> Result<Self> {
+        Self::connect_version(address, VERSION)
+    }
+
+    /// A commander connection in protocol `version`: 2 for the v2 commands (`story_start`).
+    pub fn connect_version(address: &str, version: u64) -> Result<Self> {
         let (host, port) = parse_relay_address(address)?;
         let socket = (host.as_str(), port)
             .to_socket_addrs()
@@ -407,6 +413,7 @@ impl RelayConnection {
             stream,
             reader,
             next_id: 1,
+            version,
         };
         connection.send(json!({"type": "register", "role": "commander",
                                 "agent": "scenario_world_bridge"}))?;
@@ -427,7 +434,7 @@ impl RelayConnection {
     }
 
     fn send(&mut self, mut message: Value) -> Result<()> {
-        message["v"] = json!(VERSION);
+        message["v"] = json!(self.version);
         let mut line = serde_json::to_vec(&message)?;
         line.push(b'\n');
         self.stream.write_all(&line).wrap_err("send to the relay")
@@ -449,7 +456,7 @@ impl RelayConnection {
                 continue;
             }
             let message: Value = serde_json::from_str(&line).wrap_err("relay sent bad JSON")?;
-            if message.get("v").and_then(Value::as_u64) != Some(VERSION) {
+            if message.get("v").and_then(Value::as_u64) != Some(self.version) {
                 bail!("relay speaks protocol version {:?}", message.get("v"));
             }
             return Ok(message);
@@ -485,6 +492,21 @@ impl RelayConnection {
     pub fn query(&mut self, entity: &str) -> Result<Reply> {
         self.request(json!({"type": "query", "entity": entity}))
     }
+
+    /// scensim #201 item 3: SSv2 started its storyboard on the frame stamped `at_ns`.
+    pub fn story_start(&mut self, entity: &str, at_ns: i64, period_ns: i64) -> Result<Reply> {
+        self.request(json!({"type": "command_for", "entity": entity,
+                            "command": "story_start",
+                            "args": {"at_ns": at_ns, "period_ns": period_ns},
+                            "timeout": COMMAND_TIMEOUT_S}))
+    }
+}
+
+/// One storyboard start to announce (scensim #201 item 3).
+struct StoryStart {
+    entity: String,
+    at_ns: i64,
+    period_ns: i64,
 }
 
 #[derive(Default)]
@@ -492,6 +514,10 @@ struct Shared {
     entities: HashMap<String, EntityQueue>,
     npc_logic_started: bool,
     stopping: bool,
+    /// Storyboard starts to send, ahead of any queued command (scensim #201 item 3).
+    stories: std::collections::VecDeque<StoryStart>,
+    /// How many were answered, whatever the answer (tests, logs).
+    stories_sent: u64,
 }
 
 /// The commander side: one worker thread, one connection for it, one for the frame
@@ -514,7 +540,10 @@ impl AgentLink {
                 .spawn(move || run_worker(&relay, &shared))
                 .ok()
         };
-        tracing::info!("Agent-driven entities: commands go to the agent relay at {relay}");
+        tracing::info!(
+            "Agent relay at {relay}: commands for agent-driven entities, storyboard starts \
+             for the ego (scensim #201)"
+        );
         Self {
             relay: relay.to_string(),
             shared,
@@ -565,6 +594,25 @@ impl AgentLink {
                 queue.retire();
             }
         });
+    }
+
+    /// SSv2 started its storyboard on the frame stamped `at_ns` (one frame every
+    /// `period_ns`): tell `entity`'s agent, so a lockstep pilot's held goal takes effect on a
+    /// frame named from it (scensim #201 item 3). An agent that does not offer `story_start`
+    /// is not sent it; the relay answers for it.
+    pub fn story_start(&self, entity: &str, at_ns: i64, period_ns: i64) {
+        self.with(|s| {
+            s.stories.push_back(StoryStart {
+                entity: entity.to_string(),
+                at_ns,
+                period_ns,
+            })
+        });
+    }
+
+    /// How many storyboard starts the relay has answered.
+    pub fn stories_sent(&self) -> u64 {
+        self.with(|s| s.stories_sent)
     }
 
     pub fn set_npc_logic_started(&self, started: bool) {
@@ -654,11 +702,67 @@ impl Drop for AgentLink {
     }
 }
 
+/// Send one storyboard start on the v2 connection (made on first use, made again once after
+/// an error). Not retried past that: a late one is counted by the pilot, not hidden.
+fn send_story(relay: &str, v2: &mut Option<RelayConnection>, story: &StoryStart) {
+    for attempt in 0..2 {
+        if v2.is_none() {
+            match RelayConnection::connect_version(relay, 2) {
+                Ok(c) => *v2 = Some(c),
+                Err(e) => {
+                    tracing::warn!(
+                        "Agent relay {relay}: story_start for '{}' not sent: {e:#}",
+                        story.entity
+                    );
+                    return;
+                }
+            }
+        }
+        let c = v2.as_mut().expect("connected");
+        match c.story_start(&story.entity, story.at_ns, story.period_ns) {
+            Ok(reply) if reply.ok() => {
+                tracing::info!("'{}': story_start {} ns -> OK", story.entity, story.at_ns);
+                return;
+            }
+            Ok(reply) => {
+                // an agent that does not hold goals for it (not lockstep), or none registered
+                tracing::info!(
+                    "'{}': story_start not taken: {} {}",
+                    story.entity,
+                    reply.status,
+                    reply.message
+                );
+                return;
+            }
+            Err(e) => {
+                *v2 = None;
+                if attempt == 1 {
+                    tracing::warn!(
+                        "Agent relay {relay}: story_start for '{}': {e:#}",
+                        story.entity
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn run_worker(relay: &str, shared: &(Mutex<Shared>, Condvar)) {
     let (lock, wake) = shared;
     let mut connection: Option<RelayConnection> = None;
+    let mut v2: Option<RelayConnection> = None;
     let mut warned_down = false;
     loop {
+        let story = {
+            let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
+            s.stories.pop_front()
+        };
+        if let Some(story) = story {
+            send_story(relay, &mut v2, &story);
+            let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
+            s.stories_sent += 1;
+            continue;
+        }
         // Pick the next piece of work (round robin is unnecessary: an entity waiting on its
         // agent is Idle until its poll time, which lets the others through).
         let work = {
@@ -1096,11 +1200,13 @@ mod tests {
                     a["id"] = message["id"].clone();
                     a
                 };
+                // answered in the connection's own version (its register's)
+                let v = message["v"].clone();
                 seen.push(message);
-                answer["v"] = json!(1);
+                answer["v"] = v.clone();
                 // A heartbeat first: the client must skip it.
                 writer
-                    .write_all(b"{\"v\":1,\"type\":\"heartbeat\"}\n")
+                    .write_all(format!("{{\"v\":{v},\"type\":\"heartbeat\"}}\n").as_bytes())
                     .unwrap();
                 writer.write_all(format!("{answer}\n").as_bytes()).unwrap();
             }
@@ -1132,6 +1238,30 @@ mod tests {
         assert_eq!(seen[1]["args"]["pose"]["x"], 230.0);
         assert_eq!(seen[2]["type"], "query");
         assert_ne!(seen[1]["id"], seen[2]["id"]);
+    }
+
+    #[test]
+    fn story_start_goes_to_the_relay_in_protocol_v2_with_the_frame_and_period() {
+        // scensim #201 item 3: a v2 command, so on its own v2 commander connection; the
+        // queued commands keep their v1 one
+        let (address, relay) = fake_relay(vec![]);
+        let mut link = AgentLink::start(&address);
+        link.story_start("ego", 1_029_332_934_389, 50_000_000);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while link.stories_sent() == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        link.shutdown();
+        drop(link);
+        let seen = relay.join().unwrap();
+        assert_eq!(seen[0]["role"], "commander");
+        assert_eq!(seen[0]["v"], 2);
+        assert_eq!(seen[1]["type"], "command_for");
+        assert_eq!(seen[1]["v"], 2);
+        assert_eq!(seen[1]["entity"], "ego");
+        assert_eq!(seen[1]["command"], "story_start");
+        assert_eq!(seen[1]["args"]["at_ns"], 1_029_332_934_389_i64);
+        assert_eq!(seen[1]["args"]["period_ns"], 50_000_000);
     }
 
     #[test]
