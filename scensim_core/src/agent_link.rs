@@ -1241,6 +1241,22 @@ mod tests {
     }
 
     #[test]
+    fn a_story_start_an_agent_does_not_offer_is_logged_as_expected() {
+        // scensim #344: a pilot that is not in lockstep does not offer story_start, and the
+        // relay answers UNSUPPORTED for it; that is the design, so the line must not read as
+        // a fault
+        let line = story_reply_line("ego", "UNSUPPORTED", "the agent does not offer story_start");
+        assert!(line.contains("not in lockstep"), "{line}");
+        assert!(line.contains("as intended"), "{line}");
+        assert!(line.contains("UNSUPPORTED"), "{line}");
+        assert!(!line.contains("not taken"), "{line}");
+        // any other refusal keeps its status and message
+        let line = story_reply_line("ego", "FAILED", "no agent registered for entity 'ego'");
+        assert!(line.contains("story_start refused: FAILED"), "{line}");
+        assert!(line.contains("no agent registered"), "{line}");
+    }
+
+    #[test]
     fn story_start_goes_to_the_relay_in_protocol_v2_with_the_frame_and_period() {
         // scensim #201 item 3: a v2 command, so on its own v2 commander connection; the
         // queued commands keep their v1 one
