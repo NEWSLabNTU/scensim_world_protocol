@@ -725,12 +725,9 @@ fn send_story(relay: &str, v2: &mut Option<RelayConnection>, story: &StoryStart)
                 return;
             }
             Ok(reply) => {
-                // an agent that does not hold goals for it (not lockstep), or none registered
                 tracing::info!(
-                    "'{}': story_start not taken: {} {}",
-                    story.entity,
-                    reply.status,
-                    reply.message
+                    "{}",
+                    story_reply_line(&story.entity, &reply.status, &reply.message)
                 );
                 return;
             }
@@ -744,6 +741,21 @@ fn send_story(relay: &str, v2: &mut Option<RelayConnection>, story: &StoryStart)
                 }
             }
         }
+    }
+}
+
+/// The log line for a story_start the agent did not take. UNSUPPORTED is the design, not a
+/// fault (scensim #344): only a pilot in lockstep offers story_start (it holds a goal taken
+/// before the story's start until a frame named from it); any other agent takes its goal on
+/// arrival, and the relay answers UNSUPPORTED for it.
+fn story_reply_line(entity: &str, status: &str, message: &str) -> String {
+    if status == "UNSUPPORTED" {
+        format!(
+            "'{entity}': story_start not used, as intended: its agent is not in lockstep and \
+             takes its goal on arrival (relay: {status} {message})"
+        )
+    } else {
+        format!("'{entity}': story_start refused: {status} {message}")
     }
 }
 
