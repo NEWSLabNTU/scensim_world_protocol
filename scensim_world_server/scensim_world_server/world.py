@@ -154,6 +154,13 @@ class World:
         before, the body is at rest."""
         raise NotImplementedError("this simulator does not start entities at speed")
 
+    def set_door(self, handle, door, open):
+        """``DOORS`` (scensim #387): open (`open`) or close a vehicle's door, from the next step.
+        `door`: "FL", "FR", "RL", "RR" or "ALL". The shell has checked the capability, the
+        handle and that the entity is a vehicle. Return `(result, detail)`: "APPLIED", or
+        "UNSUPPORTED_VEHICLE" for a model without doors, with why in `detail`."""
+        return "UNSUPPORTED_SIMULATOR", "doors are not offered by this server"
+
     def reset(self, handles):
         """A new owner, or the old one released the world: every entity goes. The world
         stays loaded."""

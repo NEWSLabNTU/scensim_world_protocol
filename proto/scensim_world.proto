@@ -148,6 +148,10 @@ enum Capability {
   // after a `SetRoadCondition` (its `scensim.surface_map` property), read from the server's
   // state. Needs `ROAD_CONDITION_APPLIED`.
   CAPABILITY_SURFACE_MAP_APPLIED = 17;
+  // `SetDoor` (scensim #387): the server opens and closes a vehicle's doors, and its
+  // `DoorReply` says whether it did. A server without it is still sent `SetDoor`, and its shell
+  // answers `DOOR_UNSUPPORTED_SIMULATOR`.
+  CAPABILITY_DOORS = 18;
 }
 
 // Who sends a request: what the owner lease is checked against.
@@ -399,6 +403,45 @@ message SetInitialSpeed {
   uint32 handle = 1;
   // m/s along the spawn heading, finite and >= 0.
   double speed = 2;
+}
+
+// A vehicle's door (scensim #387), as an OpenSCENARIO `CustomCommandAction` names it: front
+// left and right, rear left and right (in the vehicle's own frame, x forward), or all of them.
+enum Door {
+  DOOR_UNSPECIFIED = 0;
+  DOOR_FL = 1;
+  DOOR_FR = 2;
+  DOOR_RL = 3;
+  DOOR_RR = 4;
+  DOOR_ALL = 5;
+}
+
+// Open or close a spawned vehicle's door (scensim #387), from the next Step on. Sent to every
+// server: the reply's `result` says whether it was done, and `ok` is false only for a malformed
+// request (`DOOR_UNSPECIFIED`).
+message SetDoor {
+  uint32 handle = 1;
+  Door door = 2;
+  // true: open; false: close.
+  bool open = 3;
+}
+
+enum DoorResult {
+  DOOR_RESULT_UNSPECIFIED = 0;
+  // The simulator was told to open or close the door.
+  DOOR_APPLIED = 1;
+  // This server has no doors (no `CAPABILITY_DOORS`).
+  DOOR_UNSUPPORTED_SIMULATOR = 2;
+  // The entity is not a vehicle, or its model has no doors that open in this simulator.
+  DOOR_UNSUPPORTED_VEHICLE = 3;
+  // No entity with that handle.
+  DOOR_UNKNOWN_ENTITY = 4;
+}
+
+message DoorReply {
+  DoorResult result = 1;
+  // Why, for a result other than `DOOR_APPLIED`; for `DOOR_APPLIED`, what was done (free text).
+  string detail = 2;
 }
 
 message Twist {
@@ -802,6 +845,7 @@ message Request {
     SetEnvironment set_environment = 15;
     GetSignals get_signals = 16;
     SetInitialSpeed set_initial_speed = 17;
+    SetDoor set_door = 18;
   }
   // The sender (every request, `Hello` included).
   ClientId client = 100;
@@ -821,6 +865,7 @@ message Reply {
     SignalsReply signals = 10;
     EnvironmentReply environment = 11;
     RoadConditionReply road_condition = 12;
+    DoorReply door = 13;
   }
   // The server cannot go on (a hung simulator call, its simulator gone): it exits after this
   // reply, and the bridge ends as after a request that timed out.

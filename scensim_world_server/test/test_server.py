@@ -773,6 +773,86 @@ class InitialSpeedTest(unittest.TestCase):
         self.assertTrue(r.ok, r.error)
 
 
+class DoorWorld(FakeWorld):
+    capabilities = ("DOORS",)
+
+    def __init__(self):
+        super().__init__()
+        self.doors = []
+        self.doorless = set()
+
+    def set_door(self, handle, door, open):
+        if handle in self.doorless:
+            return "UNSUPPORTED_VEHICLE", "model x has no doors"
+        self.doors.append((handle, door, open))
+        return "APPLIED", ""
+
+
+def set_door(server, handle, door, open=True):
+    return call(server, set_door=pb.SetDoor(handle=handle, door=pb.DOOR[door], open=open))
+
+
+class DoorTest(unittest.TestCase):
+    """SetDoor (scensim #387), on the shell's side: answered on every server."""
+
+    def server(self, world):
+        server = WorldServer(world, clock=Clock())
+        hello(server)
+        call(server, load_world=pb.LoadWorld())
+        return server
+
+    def result(self, reply):
+        self.assertTrue(reply.ok, reply.error)
+        self.assertEqual(reply.WhichOneof("reply"), "door")
+        return pb.DOOR_RESULT_NAME[reply.door.result], reply.door.detail
+
+    def test_a_server_without_doors_answers_unsupported_simulator(self):
+        world = FakeWorld()
+        server = self.server(world)
+        h = spawn(server, "parked", "VEHICLE", 10.0).spawn.handle
+        result, detail = self.result(set_door(server, h, "FL"))
+        self.assertEqual(result, "UNSUPPORTED_SIMULATOR")
+        self.assertIn("doors", detail)
+
+    def test_a_door_reaches_the_world_for_a_vehicle_and_its_answer_comes_back(self):
+        world = DoorWorld()
+        server = self.server(world)
+        h = spawn(server, "parked", "VEHICLE", 10.0).spawn.handle
+        e = spawn(server, "ego", "EGO", 0.0).spawn.handle
+        self.assertEqual(self.result(set_door(server, h, "FL"))[0], "APPLIED")
+        self.assertEqual(self.result(set_door(server, e, "ALL", open=False))[0], "APPLIED")
+        self.assertEqual(world.doors, [(h, "FL", True), (e, "ALL", False)])
+        world.doorless.add(h)
+        result, detail = self.result(set_door(server, h, "RR"))
+        self.assertEqual(result, "UNSUPPORTED_VEHICLE")
+        self.assertIn("no doors", detail)
+
+    def test_an_unknown_handle_or_a_body_that_is_no_vehicle_never_reaches_the_world(self):
+        world = DoorWorld()
+        server = self.server(world)
+        result, detail = self.result(set_door(server, 42, "FL"))
+        self.assertEqual(result, "UNKNOWN_ENTITY")
+        self.assertIn("42", detail)
+        for i, kind in enumerate(("PEDESTRIAN", "MISC_OBJECT")):
+            h = spawn(server, kind, kind, 20.0 + 5 * i).spawn.handle
+            result, detail = self.result(set_door(server, h, "FL"))
+            self.assertEqual(result, "UNSUPPORTED_VEHICLE", kind)
+            self.assertIn("not a vehicle", detail)
+        h = spawn(server, "gone", "VEHICLE", 40.0).spawn.handle
+        self.assertTrue(call(server, despawn=pb.Despawn(handle=h)).ok)
+        self.assertEqual(self.result(set_door(server, h, "FL"))[0], "UNKNOWN_ENTITY")
+        self.assertEqual(world.doors, [])
+
+    def test_a_door_request_must_name_a_door(self):
+        world = DoorWorld()
+        server = self.server(world)
+        h = spawn(server, "parked", "VEHICLE", 10.0).spawn.handle
+        r = set_door(server, h, "UNSPECIFIED")
+        self.assertFalse(r.ok)
+        self.assertIn("door", r.error)
+        self.assertEqual(world.doors, [])
+
+
 class WeatherTest(unittest.TestCase):
     """`WEATHER` on the Python shell: a preset or parameters by the world's names (roadmap 051)."""
 

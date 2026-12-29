@@ -33,6 +33,10 @@ Both shells:
   entity's start (its first `Step` once SSv2's NPC logic has started), for a `KINEMATIC` or
   `TRACKED` body, or of a speed that is not finite and >= 0; keep the one taken, and hand it to
   the world right before the start step;
+- answer every `SetDoor` with a `DoorReply` (scensim #387): `DOOR_UNSUPPORTED_SIMULATOR`
+  without `DOORS`, `DOOR_UNKNOWN_ENTITY` for an unknown handle, `DOOR_UNSUPPORTED_VEHICLE`
+  for an entity that is not an `EGO` or `VEHICLE`, and otherwise the world's answer; refuse
+  only one that names no door;
 - refuse a `Step` that carries `poses`, and a `LoadWorld` while the world is not ready;
 - turn a world's exception (Python) or `Refusal` (Rust) into a refusal whose text is the
   error, and keep serving.
@@ -68,6 +72,7 @@ is the error the bridge passes on to SSv2.
 | `spawn(handle, name, kind, subtype, center, dims, pose, model="", motion="KINEMATIC")` | yes | one body. `kind`: `"EGO"`, `"VEHICLE"`, `"PEDESTRIAN"`, `"MISC_OBJECT"`; `center` and `dims` the declared box; `motion`: `"KINEMATIC"`, `"TRACKED"`, `"EXTERNAL"`. Return None, or a dict for `SpawnReply.body` (below) |
 | `despawn(handle)` | yes | remove one body |
 | `step(drives, substeps, dt, render, sim_time)` | yes | apply `{handle: Drive}`, run `substeps` physics steps of `dt`, return `(states, contacts)` (below). `sim_time`: elapsed seconds at the step's start |
+| `set_door(handle, door, open)` | `DOORS` | open (`open`) or close a vehicle's door from the next `step` (scensim #387); `door`: `"FL"`, `"FR"`, `"RL"`, `"RR"`, `"ALL"`. Return `(result, detail)`: `"APPLIED"`, or `"UNSUPPORTED_VEHICLE"` for a model without doors. The shell has checked the rest |
 | `initial_speed_taken(handle, speed)` | `INITIAL_SPEED` | the shell took a start speed, before the entity's start; prepare for it (CARLA releases a parked car's brakes, which take two frames to let go); raise `ValueError` to refuse it. Default: nothing |
 | `set_initial_speed(handle, speed)` | `INITIAL_SPEED` | start the body at `speed` m/s along its spawn heading from the `step` that follows (scensim issue 204); a vehicle's wheels spin to match. The shell calls it right before the entity's start step and has checked the rest |
 | `set_signals(colours)` | `SIGNALS` | `{opendrive_id: "OFF" / "RED" / "AMBER" / "GREEN"}`, from the next step on |
@@ -254,7 +259,8 @@ through `WorldServer.handle(bytes) -> bytes`, with no socket: the way to unit-te
   `load_world(&LoadWorld) -> LoadWorldReply`, `spawn(handle, &Spawn) -> Body`,
   `despawn`, `apply(&Apply) -> ApplyReply`, `step(&Step) -> StepReply`; and, with their
   capabilities, `set_signals`, `set_goal`, `set_weather`, `get_weather`,
-  `set_road_condition`, `set_environment`, `initial_speed_taken`, `set_initial_speed`. Optional: `max_physics_dt`, `ready`,
+  `set_road_condition`, `set_environment`, `initial_speed_taken`, `set_initial_speed`,
+  `set_door` (returns a `DoorReply`). Optional: `max_physics_dt`, `ready`,
   `set_step_time`, `reset`, `release` (default: as `reset`), `idle` (called after a while
   without a world request; `Some(reason)` ends the server as `End::Lost`), `shutdown`.
   Every method returns `WorldResult<T>`; `Refusal::new(text)` refuses, `Refusal::fatal(text)`
@@ -345,6 +351,9 @@ The checks, in order. Each prints `PASS`, `FAIL` or `skip`; the last line is
 | an initial speed is refused without INITIAL_SPEED | without `INITIAL_SPEED`: `SetInitialSpeed` for the ego is refused, naming the capability |
 | an ego given a start speed (four checks per speed) | with `INITIAL_SPEED`, for 5 and 10 m/s, on a fresh ego where the check's ego was (on `--slope`'s slope when given): one frame after the spawn (SSv2's first update), then `SetInitialSpeed`, then 40 frames (2 s) before SSv2's NPC logic starts, over the last 5 of which (the body settled from its spawn) it is at rest (0.05 m/s at most) and its pose holds within 1 cm; on the start frame it is at the speed, less the grade's share over that frame, within 0.05 m/s and 2 deg of its heading; a second `SetInitialSpeed` is refused after the start; after 1 s with no command it is between v - G - 0.2 and v - G + 0.05 m/s, G the grade's share summed frame by frame from the body's own pitch (below) |
 | a kinematic body takes no initial speed | with `INITIAL_SPEED`: `SetInitialSpeed` for a `KINEMATIC` vehicle is refused, naming its motion |
+| a SetDoor that names no door is refused | `SetDoor` with `DOOR_UNSPECIFIED` is refused |
+| SetDoor without DOORS | without `DOORS`: `SetDoor` for handle 999999, and for the ego, answers `DOOR_UNSUPPORTED_SIMULATOR` |
+| SetDoor with DOORS (four checks) | with `DOORS`: `SetDoor` for handle 999999 answers `DOOR_UNKNOWN_ENTITY`; a `KINEMATIC` vehicle (`vehicle.tesla.model3`) 40 m to the side of the ego's spot has its FL door opened, answered `DOOR_APPLIED` or, for a model without doors, `DOOR_UNSUPPORTED_VEHICLE`; 20 steps (1 s) follow; closing it answers as the open did. Whether the door moved in the simulator is the server's own test |
 | despawning an unknown handle is refused | `Despawn` of handle 999999 is refused |
 | a tracked body follows at 5 m/s | with `TRACKS_TARGETS` or `TRACKED_MOTION`: a `TRACKED` vehicle at `--tracked`'s spot (default (60, 0, 0.5), yaw 0) is driven for 20 frames at 5 m/s along its heading (by pose and `ssv2_twist`, or by `twist`) and moves more than 2.5 m along it; under `TRACKS_TARGETS` the 20th `ApplyReply` has a `TrackingSample` for it. Skipped otherwise |
 | signal colours are taken / signals are refused without SIGNALS | with `SIGNALS`, an empty `SetSignals` succeeds; without, it is refused |

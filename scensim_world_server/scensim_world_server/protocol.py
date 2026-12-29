@@ -64,6 +64,11 @@ KIND_NAME = {v: k for k, v in KIND.items()}
 MOTION_NAME = {v: k for k, v in MOTION.items()}
 COLOUR_NAME = {v: k for k, v in COLOUR.items()}
 CAPABILITY_NAME = {v: k for k, v in CAPABILITY.items()}
+# SetDoor and DoorReply (scensim #387): "FL", "FR", "RL", "RR", "ALL"; "APPLIED", ...
+DOOR = {k.removeprefix("DOOR_"): v for k, v in _ENUMS["Door"].items()}
+DOOR_NAME = {v: k for k, v in DOOR.items()}
+DOOR_RESULT = {k.removeprefix("DOOR_"): v for k, v in _ENUMS["DoorResult"].items()}
+DOOR_RESULT_NAME = {v: k for k, v in DOOR_RESULT.items()}
 
 
 def pose_tuple(pose):

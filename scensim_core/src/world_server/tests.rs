@@ -22,6 +22,10 @@ struct Fake {
     taken: Vec<(u32, f64, u32)>,
     /// What `load_world` reports it seeded from (scensim #29); empty: "none"
     seed_source: String,
+    /// (handle, door, open) as the world was told (scensim #387)
+    doors: Vec<(u32, wire::Door, bool)>,
+    /// handles whose model has no doors
+    doorless: Vec<u32>,
 }
 
 impl World for Fake {
@@ -120,6 +124,24 @@ impl World for Fake {
     fn set_initial_speed(&mut self, handle: u32, speed: f64) -> WorldResult<()> {
         self.initial_speeds.push((handle, speed, self.steps));
         Ok(())
+    }
+    fn set_door(
+        &mut self,
+        handle: u32,
+        door: wire::Door,
+        open: bool,
+    ) -> WorldResult<wire::DoorReply> {
+        if self.doorless.contains(&handle) {
+            return Ok(wire::DoorReply {
+                result: wire::DoorResult::DoorUnsupportedVehicle as i32,
+                detail: "model x has no doors".into(),
+            });
+        }
+        self.doors.push((handle, door, open));
+        Ok(wire::DoorReply {
+            result: wire::DoorResult::DoorApplied as i32,
+            detail: String::new(),
+        })
     }
     fn applied_environment(&mut self) -> WorldResult<wire::ScenarioWeather> {
         Ok(wire::ScenarioWeather {
@@ -877,4 +899,113 @@ fn a_seed_report_is_passed_on_and_an_unknown_source_refused() {
         wire::request::Request::LoadWorld(Default::default()),
     );
     assert!(!r.ok && r.error.contains("seed_source"), "{}", r.error);
+}
+
+fn set_door(shell: &mut Shell<Fake>, handle: u32, door: wire::Door, open: bool) -> wire::Reply {
+    call(
+        shell,
+        1,
+        wire::request::Request::SetDoor(wire::SetDoor {
+            handle,
+            door: door as i32,
+            open,
+        }),
+    )
+}
+
+fn door_result(r: &wire::Reply) -> (wire::DoorResult, String) {
+    assert!(r.ok, "{}", r.error);
+    match &r.reply {
+        Some(wire::reply::Reply::Door(d)) => (d.result(), d.detail.clone()),
+        other => panic!("no DoorReply: {other:?}"),
+    }
+}
+
+fn spawn_kind(shell: &mut Shell<Fake>, name: &str, kind: wire::Kind) -> u32 {
+    let r = call(
+        shell,
+        1,
+        wire::request::Request::Spawn(wire::Spawn {
+            name: name.into(),
+            kind: kind as i32,
+            motion: wire::Motion::Kinematic as i32,
+            ..Default::default()
+        }),
+    );
+    assert!(r.ok, "{}", r.error);
+    match r.reply {
+        Some(wire::reply::Reply::Spawn(s)) => s.handle,
+        other => panic!("no SpawnReply: {other:?}"),
+    }
+}
+
+/// scensim #387: a server without doors answers, so the bridge can fail the scenario's action
+/// by name instead of the scenario going on as if the door had opened.
+#[test]
+fn a_door_on_a_server_without_doors_is_unsupported_simulator() {
+    let mut s = shell(vec![]);
+    hello(&mut s, 1, false);
+    let h = spawn_kind(&mut s, "parked", wire::Kind::Vehicle);
+    let (result, detail) = door_result(&set_door(&mut s, h, wire::Door::Fl, true));
+    assert_eq!(result, wire::DoorResult::DoorUnsupportedSimulator);
+    assert!(detail.contains("doors"), "{detail}");
+    assert!(s.world.doors.is_empty());
+}
+
+#[test]
+fn a_door_reaches_the_world_for_a_vehicle_and_its_reply_comes_back() {
+    let mut s = shell(vec![wire::Capability::Doors]);
+    hello(&mut s, 1, false);
+    let h = spawn_kind(&mut s, "parked", wire::Kind::Vehicle);
+    let e = spawn_kind(&mut s, "ego", wire::Kind::Ego);
+    let (result, _) = door_result(&set_door(&mut s, h, wire::Door::Fl, true));
+    assert_eq!(result, wire::DoorResult::DoorApplied);
+    let (result, _) = door_result(&set_door(&mut s, e, wire::Door::All, false));
+    assert_eq!(result, wire::DoorResult::DoorApplied);
+    assert_eq!(
+        s.world.doors,
+        [(h, wire::Door::Fl, true), (e, wire::Door::All, false)]
+    );
+    s.world.doorless.push(h);
+    let (result, detail) = door_result(&set_door(&mut s, h, wire::Door::Rr, true));
+    assert_eq!(result, wire::DoorResult::DoorUnsupportedVehicle);
+    assert!(detail.contains("no doors"), "{detail}");
+}
+
+#[test]
+fn a_door_for_an_unknown_handle_or_a_body_that_is_no_vehicle_never_reaches_the_world() {
+    let mut s = shell(vec![wire::Capability::Doors]);
+    hello(&mut s, 1, false);
+    let (result, detail) = door_result(&set_door(&mut s, 42, wire::Door::Fl, true));
+    assert_eq!(result, wire::DoorResult::DoorUnknownEntity);
+    assert!(detail.contains("42"), "{detail}");
+    for kind in [wire::Kind::Pedestrian, wire::Kind::MiscObject] {
+        let h = spawn_kind(&mut s, &format!("{kind:?}"), kind);
+        let (result, detail) = door_result(&set_door(&mut s, h, wire::Door::Fl, true));
+        assert_eq!(result, wire::DoorResult::DoorUnsupportedVehicle, "{kind:?}");
+        assert!(detail.contains("not a vehicle"), "{detail}");
+    }
+    // a despawned vehicle is unknown again
+    let h = spawn_kind(&mut s, "gone", wire::Kind::Vehicle);
+    assert!(
+        call(
+            &mut s,
+            1,
+            wire::request::Request::Despawn(wire::Despawn { handle: h })
+        )
+        .ok
+    );
+    let (result, _) = door_result(&set_door(&mut s, h, wire::Door::Fl, true));
+    assert_eq!(result, wire::DoorResult::DoorUnknownEntity);
+    assert!(s.world.doors.is_empty());
+}
+
+#[test]
+fn a_door_request_must_name_a_door() {
+    let mut s = shell(vec![wire::Capability::Doors]);
+    hello(&mut s, 1, false);
+    let h = spawn_kind(&mut s, "parked", wire::Kind::Vehicle);
+    let r = set_door(&mut s, h, wire::Door::Unspecified, true);
+    assert!(!r.ok && r.error.contains("door"), "{}", r.error);
+    assert!(s.world.doors.is_empty());
 }

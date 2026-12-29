@@ -1506,6 +1506,7 @@ fn conformance(
         ego_at,
         steps,
     );
+    door_cases(&mut c, &mut r, has(wire::Capability::Doors), ego, ego_at);
 
     // --- The world again, and the end ---------------------------------------------------------
     match call(&mut c, load(), LOAD_TIMEOUT) {
@@ -1852,6 +1853,152 @@ fn initial_speed_cases(
             }
         },
     );
+}
+
+/// A `SetDoor` and its `DoorReply` (scensim #387).
+fn set_door(
+    c: &mut Client,
+    handle: u32,
+    door: wire::Door,
+    open: bool,
+) -> Result<(wire::DoorResult, String), String> {
+    let reply = call(
+        c,
+        Q::SetDoor(wire::SetDoor {
+            handle,
+            door: door as i32,
+            open,
+        }),
+        TIMEOUT,
+    )?;
+    door_of(reply)
+}
+
+fn door_of(reply: wire::Reply) -> Result<(wire::DoorResult, String), String> {
+    match reply.reply {
+        Some(wire::reply::Reply::Door(d)) if d.result() != wire::DoorResult::Unspecified => {
+            Ok((d.result(), d.detail))
+        }
+        other => Err(format!(
+            "answered with {other:?}, not a DoorReply with a result"
+        )),
+    }
+}
+
+fn expect_door(
+    got: Result<(wire::DoorResult, String), String>,
+    want: &[wire::DoorResult],
+) -> Result<String, String> {
+    match got {
+        Ok((result, detail)) if want.contains(&result) => {
+            Ok(format!("{}: {detail}", result.as_str_name()))
+        }
+        Ok((result, detail)) => Err(format!(
+            "{} ({detail}), wanted {}",
+            result.as_str_name(),
+            want.iter()
+                .map(|w| w.as_str_name())
+                .collect::<Vec<_>>()
+                .join(" or ")
+        )),
+        Err(e) => Err(e),
+    }
+}
+
+/// `SetDoor` (scensim #387), answered by every server. Without `DOORS`: unsupported_simulator,
+/// for the ego too. With it: unknown_entity for a handle that is none, and a kinematic vehicle's
+/// FL door opened, 1 s of steps, then closed; a model without doors answers
+/// unsupported_vehicle both times. Whether the door opened in the simulator is the server's own
+/// test (the CARLA world server's live check), not this one's.
+fn door_cases(c: &mut Client, r: &mut Report, offered: bool, ego: Option<u32>, at: wire::Pose) {
+    use wire::DoorResult as D;
+    r.check(
+        "a SetDoor that names no door is refused",
+        match call(
+            c,
+            Q::SetDoor(wire::SetDoor {
+                handle: 999_999,
+                door: wire::Door::Unspecified as i32,
+                open: true,
+            }),
+            TIMEOUT,
+        ) {
+            Err(e) if e.contains("door") => Ok(e),
+            other => Err(format!("answered {other:?}")),
+        },
+    );
+    if !offered {
+        r.check(
+            "SetDoor without DOORS: unsupported_simulator",
+            expect_door(
+                set_door(c, 999_999, wire::Door::Fl, true),
+                &[D::DoorUnsupportedSimulator],
+            ),
+        );
+        if let Some(e) = ego {
+            r.check(
+                "SetDoor without DOORS, for the ego: unsupported_simulator",
+                expect_door(
+                    set_door(c, e, wire::Door::Fl, true),
+                    &[D::DoorUnsupportedSimulator],
+                ),
+            );
+        }
+        return;
+    }
+    r.check(
+        "SetDoor for an unknown handle: unknown_entity (DOORS)",
+        expect_door(
+            set_door(c, 999_999, wire::Door::Fl, true),
+            &[D::DoorUnknownEntity],
+        ),
+    );
+    let mut door_at = at;
+    if let Some(p) = door_at.position.as_mut() {
+        p.y += 40.0;
+    }
+    let car = match spawn(
+        c,
+        "conformance_door_car",
+        wire::Kind::Vehicle,
+        wire::Motion::Kinematic,
+        door_at,
+    ) {
+        Ok(s) => s.handle,
+        Err(e) => {
+            r.check("spawn a vehicle for the door (DOORS)", Err(e));
+            return;
+        }
+    };
+    let opened = set_door(c, car, wire::Door::Fl, true);
+    let applied = matches!(opened, Ok((D::DoorApplied, _)));
+    r.check(
+        "open a vehicle's FL door: applied, or unsupported_vehicle for a model without doors (DOORS)",
+        expect_door(opened, &[D::DoorApplied, D::DoorUnsupportedVehicle]),
+    );
+    let mut stepped = Ok(());
+    for _ in 0..20 {
+        if let Err(e) = one_step(c) {
+            stepped = Err(e);
+            break;
+        }
+    }
+    r.check(
+        "1 s of steps with the door open (DOORS)",
+        stepped.map(|()| String::new()),
+    );
+    r.check(
+        "close it: as the open answered (DOORS)",
+        expect_door(
+            set_door(c, car, wire::Door::Fl, false),
+            &[if applied {
+                D::DoorApplied
+            } else {
+                D::DoorUnsupportedVehicle
+            }],
+        ),
+    );
+    let _ = call(c, Q::Despawn(wire::Despawn { handle: car }), TIMEOUT);
 }
 
 fn finish(mut c: Client, mut r: Report) -> ExitCode {

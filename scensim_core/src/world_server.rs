@@ -94,6 +94,20 @@ pub trait World {
             "initial speeds are not offered by this server",
         ))
     }
+    /// `DOORS`: open (`open`) or close a vehicle's door from the next Step (scensim #387). The
+    /// shell has checked the capability, the handle, that the entity is a vehicle and that a
+    /// door is named. Reply `DOOR_UNSUPPORTED_VEHICLE` for a model without doors.
+    fn set_door(
+        &mut self,
+        _handle: u32,
+        _door: wire::Door,
+        _open: bool,
+    ) -> WorldResult<wire::DoorReply> {
+        Ok(wire::DoorReply {
+            result: wire::DoorResult::DoorUnsupportedSimulator as i32,
+            detail: "doors are not offered by this server".into(),
+        })
+    }
     fn set_step_time(&mut self, _step_time: f64) -> WorldResult<()> {
         Ok(())
     }
@@ -197,6 +211,8 @@ pub struct Shell<W: World> {
     next_handle: u32,
     /// Handle to entity name.
     entities: BTreeMap<u32, String>,
+    /// Handle to entity kind (`wire::Kind`): a door is for a vehicle (scensim #387).
+    kinds: BTreeMap<u32, i32>,
     /// Entities that have not started, by motion: only these take `SetInitialSpeed` (scensim
     /// issue 204). An entity starts at the first `Step` after its spawn once SSv2's NPC logic
     /// has started (`Apply.npc_logic_started`).
@@ -320,6 +336,7 @@ impl<W: World> Shell<W> {
             lease: LEASE,
             next_handle: 1,
             entities: BTreeMap::new(),
+            kinds: BTreeMap::new(),
             unstarted: BTreeMap::new(),
             initial_speeds: BTreeMap::new(),
             npc_logic_started: false,
@@ -459,6 +476,7 @@ impl<W: World> Shell<W> {
                 if handles.len() == 1 { "y" } else { "ies" }
             );
             self.entities.clear();
+            self.kinds.clear();
             self.forget_starts();
             self.world.reset(&handles)?;
         }
@@ -524,6 +542,45 @@ impl<W: World> Shell<W> {
         }
     }
 
+    /// `SetDoor` (scensim #387): answered on every server, so the bridge can fail the
+    /// scenario's action by name. Only a request with no door is refused.
+    fn set_door(&mut self, req: &wire::SetDoor) -> WorldResult<wire::DoorReply> {
+        let door = req.door();
+        if door == wire::Door::Unspecified {
+            return Err(Refusal::new(
+                "SetDoor names no door (FL, FR, RL, RR or ALL)",
+            ));
+        }
+        let reply = |result: wire::DoorResult, detail: String| wire::DoorReply {
+            result: result as i32,
+            detail,
+        };
+        if !self.offers(wire::Capability::Doors) {
+            return Ok(reply(
+                wire::DoorResult::DoorUnsupportedSimulator,
+                format!(
+                    "doors are not offered by this server ({})",
+                    self.world.simulator_name()
+                ),
+            ));
+        }
+        let Some(name) = self.entities.get(&req.handle) else {
+            return Ok(reply(
+                wire::DoorResult::DoorUnknownEntity,
+                format!("no entity with handle {}", req.handle),
+            ));
+        };
+        let kind = self.kinds.get(&req.handle).copied().unwrap_or_default();
+        if kind != wire::Kind::Vehicle as i32 && kind != wire::Kind::Ego as i32 {
+            let kind = wire::Kind::try_from(kind).unwrap_or(wire::Kind::Unspecified);
+            return Ok(reply(
+                wire::DoorResult::DoorUnsupportedVehicle,
+                format!("{name:?} is not a vehicle ({kind:?}): it has no doors"),
+            ));
+        }
+        self.world.set_door(req.handle, door, req.open)
+    }
+
     fn known(&self, handle: u32) -> WorldResult<()> {
         if self.entities.contains_key(&handle) {
             Ok(())
@@ -560,6 +617,7 @@ impl<W: World> Shell<W> {
             Q::SetEnvironment(_) => "set_environment",
             Q::GetSignals(_) => "get_signals",
             Q::SetInitialSpeed(_) => "set_initial_speed",
+            Q::SetDoor(_) => "set_door",
         };
         self.check_owner(what, client)?;
         self.last_world_request = Instant::now();
@@ -571,6 +629,7 @@ impl<W: World> Shell<W> {
                 }
                 let reply = self.world.load_world(&req)?;
                 self.entities.clear();
+                self.kinds.clear();
                 self.forget_starts();
                 // scensim #29: what the world seeded from; checked once the bookkeeping matches
                 // the loaded world, so a bad report is refused by name, not a half-loaded shell
@@ -616,6 +675,7 @@ impl<W: World> Shell<W> {
                 let body = self.world.spawn(handle, &req)?;
                 self.next_handle += 1;
                 self.entities.insert(handle, req.name.clone());
+                self.kinds.insert(handle, req.kind);
                 self.unstarted.insert(handle, motion);
                 ok(Some(R::Spawn(wire::SpawnReply {
                     handle,
@@ -626,6 +686,7 @@ impl<W: World> Shell<W> {
                 self.known(req.handle)?;
                 self.world.despawn(req.handle)?;
                 self.entities.remove(&req.handle);
+                self.kinds.remove(&req.handle);
                 self.unstarted.remove(&req.handle);
                 self.initial_speeds.remove(&req.handle);
                 ok(None)
@@ -689,6 +750,7 @@ impl<W: World> Shell<W> {
                 self.initial_speeds.insert(req.handle, req.speed);
                 ok(None)
             }
+            Q::SetDoor(req) => ok(Some(R::Door(self.set_door(&req)?))),
             Q::SetStepTime(req) => {
                 self.world.set_step_time(req.step_time)?;
                 ok(None)
@@ -777,6 +839,7 @@ impl<W: World> Shell<W> {
                     self.owner.as_ref().map(describe).unwrap_or_default()
                 );
                 self.entities.clear();
+                self.kinds.clear();
                 self.forget_starts();
                 self.owner = None;
                 self.world.release(&handles)?;
