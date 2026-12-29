@@ -131,6 +131,7 @@ class WorldServer:
         self.owner_seen = 0.0
         self.next_handle = 1
         self.entities = {}  # handle -> name
+        self.kinds = {}  # handle -> kind name: a door is for a vehicle (scensim #387)
         # handle -> motion, for the entities that have not started: only these take
         # SetInitialSpeed (scensim issue 204). An entity starts at the first Step after its
         # spawn once SSv2's NPC logic has started (Apply.npc_logic_started).
@@ -216,6 +217,7 @@ class WorldServer:
                      "y" if len(self.entities) == 1 else "ies")
             self.world.reset(list(self.entities))
         self.entities.clear()
+        self.kinds.clear()
         self._forget_starts()
         self.pending.clear()
 
@@ -265,6 +267,7 @@ class WorldServer:
         signals = [signal_dict(s) for s in req.signals] if self.offers("SIGNALS") else []
         seed = self.world.load(req.world, list(req.ground_paths), signals, request=req) or {}
         self.entities.clear()
+        self.kinds.clear()
         self._forget_starts()
         self.pending.clear()
         # A new episode when the world changes (roadmap 051); this server's time keeps
@@ -306,6 +309,7 @@ class WorldServer:
                                 motion=motion)
         self.next_handle += 1
         self.entities[handle] = req.name
+        self.kinds[handle] = kind
         self.unstarted[handle] = motion
         body = body or {}
 
@@ -344,6 +348,7 @@ class WorldServer:
             self.step_summary()
         self.world.despawn(req.handle)
         del self.entities[req.handle]
+        self.kinds.pop(req.handle, None)
         self.unstarted.pop(req.handle, None)
         self.initial_speeds.pop(req.handle, None)
         self.pending.pop(req.handle, None)
@@ -445,6 +450,31 @@ class WorldServer:
         self.world.initial_speed_taken(req.handle, req.speed)
         self.initial_speeds[req.handle] = req.speed
         return pb.Reply(ok=True)
+
+    def _set_door(self, req):
+        """SetDoor (scensim #387): answered on every server, so the bridge can fail the
+        scenario's action by name. Only a request with no door is refused."""
+        door = pb.DOOR_NAME.get(req.door, "UNSPECIFIED")
+        if door == "UNSPECIFIED":
+            raise RequestError("SetDoor names no door (FL, FR, RL, RR or ALL)")
+
+        def reply(result, detail):
+            return pb.Reply(ok=True, door=pb.DoorReply(result=pb.DOOR_RESULT[result],
+                                                       detail=detail))
+
+        if not self.offers("DOORS"):
+            return reply("UNSUPPORTED_SIMULATOR", "doors are not offered by this server "
+                         f"({self.world.simulator_name})")
+        if req.handle not in self.entities:
+            return reply("UNKNOWN_ENTITY", f"no entity with handle {req.handle}")
+        kind = self.kinds.get(req.handle, "KIND_UNSPECIFIED")
+        if kind not in ("VEHICLE", "EGO"):
+            return reply("UNSUPPORTED_VEHICLE", f"{self.entities[req.handle]!r} is not a vehicle "
+                         f"({kind}): it has no doors")
+        result, detail = self.world.set_door(req.handle, door, req.open)
+        if result not in pb.DOOR_RESULT or result == "RESULT_UNSPECIFIED":
+            raise RequestError(f"the world answered SetDoor with {result!r}")
+        return reply(result, detail)
 
     def _forget_starts(self):
         """Every entity is gone: no start, no initial speed is pending, and SSv2's NPC logic

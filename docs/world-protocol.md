@@ -107,6 +107,7 @@ shells do this for you).
 | `READBACK_AFTER_STEP` | reads the weather or road state back again after the first step that follows a send, the simulator's tick done (scensim issue 161); needs `ENVIRONMENT_APPLIED` or `ROAD_CONDITION_APPLIED` | `StepReply.environment_applied`, `StepReply.road_condition_applied` |
 | `COMMANDS` | moves `COMMANDED` bodies by a behaviour model's kinematic commands, which reach it with its tick gate's acknowledgements, and reads each back with the frame its command answered; needs `READS_BACK` | `Motion.COMMANDED`; `ReadBack.cmd_frame`, `EntityState.cmd_frame`, `StepReply.command_counts` |
 | `SURFACE_MAP_APPLIED` | names the surface map in use in the road read-back: the scenario's `scensim.surface_map`, read from the server's state, "" for the map's own (scensim #30); needs `ROAD_CONDITION_APPLIED`; a server without it leaves the field unset | `RoadConditionReply.surface_map` |
+| `DOORS` | opens and closes a vehicle's doors (scensim #387); without it the shell still answers `SetDoor`, with `DOOR_UNSUPPORTED_SIMULATOR` | `SetDoor`, `DoorReply` |
 | `INITIAL_SPEED` | starts a body it moves (`EXTERNAL`, `AUTOPILOT`, `COMMANDED`) at the speed `SetInitialSpeed` gives, along its spawn heading, from its start (the first step after its spawn once SSv2's NPC logic has started), a vehicle's wheels spinning to match (scensim issue 204) | `SetInitialSpeed` |
 
 A `Spawn` with `motion: TRACKED` needs `TRACKED_MOTION` or `TRACKS_TARGETS`; `AUTOPILOT`
@@ -276,6 +277,32 @@ last one holds.
 
 The additive request needed no protocol version: the bridge sends it only to a server declaring
 `INITIAL_SPEED`, and refuses a nonzero start speed on another one, naming issue 204.
+
+### SetDoor -> DoorReply (every server; `DOORS` to apply it)
+
+Open (`open: true`) or close one of a spawned vehicle's doors, from the next step (scensim
+#387). The door is `FL`, `FR`, `RL`, `RR` (front or rear, left or right, in the vehicle's own
+frame) or `ALL`. A dooring scenario gives it as an OpenSCENARIO `CustomCommandAction`, which
+the bridge turns into this request.
+
+Every server answers it, so that a scenario never goes on as if a door had opened when it did
+not. `ok` is false only for a request that names no door (`DOOR_UNSPECIFIED`). Otherwise the
+reply is a `DoorReply`, whose `result` is one of:
+
+| result | when |
+|---|---|
+| `DOOR_APPLIED` | the simulator was told to open or close the door |
+| `DOOR_UNSUPPORTED_SIMULATOR` | the server does not declare `DOORS` |
+| `DOOR_UNSUPPORTED_VEHICLE` | the entity is not a vehicle (`EGO` or `VEHICLE`), or its model has no doors that open in this simulator |
+| `DOOR_UNKNOWN_ENTITY` | no entity has that handle |
+
+`detail` says why for every result but `DOOR_APPLIED`. The bridge fails the scenario's action
+on any result but `DOOR_APPLIED`, naming it.
+
+An open door may be a collision body without growing the vehicle's bounding box: on CARLA
+0.9.16 and 1.0 a passing car's collision sensor fires on it and a lidar sees it, but the box
+is unchanged (measured 2026-12-29, scensim #387). Anything computed from boxes does not see
+the door.
 
 ### SetWeather, GetWeather -> WeatherReply (`WEATHER`)
 
