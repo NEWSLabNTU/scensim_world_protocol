@@ -1855,6 +1855,14 @@ fn initial_speed_cases(
     );
 }
 
+/// A case's result with its body's Despawn (scensim #399). Red: the Despawn is not looked at.
+fn with_despawn(
+    result: Result<String, String>,
+    _despawn: Result<(), String>,
+) -> Result<String, String> {
+    result
+}
+
 /// A `SetDoor` and its `DoorReply` (scensim #387).
 fn set_door(
     c: &mut Client,
@@ -2094,6 +2102,42 @@ fn surface_map_unnamed(a: &wire::RoadConditionReply) -> Result<String, String> {
 mod tests {
     use super::*;
     use scensim_core::config::WorldConfig;
+
+    /// scensim #399: a Despawn that timed out was ignored (`let _ = call(.. Despawn ..)`), so
+    /// the server, still inside it, made the next cases time out behind it and they took the
+    /// blame (two SetDoor cases, after a 9.63 s despawn of the kinematic case's body). Every
+    /// Despawn's answer is checked and a failure names the case whose body it was.
+    #[test]
+    fn no_despawn_answer_is_discarded() {
+        let src = include_str!("main.rs");
+        let code = &src[..src.find("#[cfg(test)]").unwrap_or(src.len())];
+        let squashed: String = code.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            !squashed.contains("let _ = call( c, Q::Despawn")
+                && !squashed.contains("let _ = call(c, Q::Despawn")
+                && !squashed.contains("let _ = call( &mut c, Q::Despawn"),
+            "a Despawn's answer is discarded"
+        );
+    }
+
+    /// A case's result with its body's Despawn: the case's own failure first; a passing case
+    /// whose Despawn failed fails, naming the Despawn.
+    #[test]
+    fn a_case_fails_on_its_own_despawn() {
+        let ok = || Ok::<String, String>("fine".into());
+        assert_eq!(with_despawn(ok(), Ok(())), Ok("fine".into()));
+        let e = with_despawn(ok(), Err("no answer within 2 s".into())).unwrap_err();
+        assert!(
+            e.contains("its Despawn") && e.contains("no answer within 2 s"),
+            "{e}"
+        );
+        let e = with_despawn(Err("wrong".into()), Err("no answer within 2 s".into())).unwrap_err();
+        assert!(e.starts_with("wrong") && e.contains("its Despawn"), "{e}");
+        assert_eq!(
+            with_despawn(Err("wrong".into()), Ok(())),
+            Err("wrong".into())
+        );
+    }
 
     /// scensim #29: the conformance load carries a run seed, and the server reports the seed it
     /// applied. The run's seed wins over the server's config; a server that draws nothing at
