@@ -1141,9 +1141,11 @@ fn conformance(
                             (None, a, b) => Err(format!("it went from {a:?} to {b:?}")),
                         },
                     );
-                    let _ = call(
+                    despawn_after(
                         &mut c,
-                        Q::Despawn(wire::Despawn { handle: s.handle }),
+                        &mut r,
+                        &format!("a tracked body follows at 5 m/s ({how})"),
+                        s.handle,
                         TIMEOUT * 5,
                     );
                 }
@@ -1592,11 +1594,7 @@ fn tracked_start_stop(c: &mut Client, r: &mut Report, spot: &TrackedSpot, steps:
         verdict(&ssv2, &seen)
     })();
     r.check(what, result);
-    let _ = call(
-        c,
-        Q::Despawn(wire::Despawn { handle: s.handle }),
-        TIMEOUT * 5,
-    );
+    despawn_after(c, r, what, s.handle, TIMEOUT * 5);
 }
 
 /// The body's speed in a step reply (3D, m/s), its heading in the plane (deg, world frame), its
@@ -1675,7 +1673,13 @@ fn initial_speed_cases(
         return;
     }
     if let Some(e) = ego {
-        let _ = call(c, Q::Despawn(wire::Despawn { handle: e }), TIMEOUT);
+        despawn_after(
+            c,
+            r,
+            "the check's ego, before the INITIAL_SPEED cases",
+            e,
+            TIMEOUT,
+        );
     }
     let heading = at.orientation.as_ref().map_or(0.0, |q| {
         coordinate_conversion::quaternion_to_euler(q.x, q.y, q.z, q.w)
@@ -1702,8 +1706,7 @@ fn initial_speed_cases(
         };
         let _ = frame_started(c, only(e), steps, false);
         if let Err(err) = set(c, e, v) {
-            r.check(&what, Err(err));
-            let _ = call(c, Q::Despawn(wire::Despawn { handle: e }), TIMEOUT);
+            r.check(&what, with_despawn(Err(err), despawn(c, e, TIMEOUT)));
             continue;
         }
         let mut before = Vec::new();
@@ -1827,7 +1830,13 @@ fn initial_speed_cases(
                 )),
             },
         );
-        let _ = call(c, Q::Despawn(wire::Despawn { handle: e }), TIMEOUT);
+        despawn_after(
+            c,
+            r,
+            &format!("an ego given {v} m/s coasts on from it, not from rest, for 1 s"),
+            e,
+            TIMEOUT,
+        );
     }
     let mut kinematic_at = at;
     if let Some(p) = kinematic_at.position.as_mut() {
@@ -1845,22 +1854,44 @@ fn initial_speed_cases(
             Err(err) => Err(err),
             Ok(s) => {
                 let got = set(c, s.handle, 5.0);
-                let _ = call(c, Q::Despawn(wire::Despawn { handle: s.handle }), TIMEOUT);
-                match got {
-                    Err(err) if err.contains("posed") => Ok(String::new()),
-                    other => Err(format!("answered {other:?}")),
-                }
+                let gone = despawn(c, s.handle, TIMEOUT);
+                with_despawn(
+                    match got {
+                        Err(err) if err.contains("posed") => Ok(String::new()),
+                        other => Err(format!("answered {other:?}")),
+                    },
+                    gone,
+                )
             }
         },
     );
 }
 
-/// A case's result with its body's Despawn (scensim #399). Red: the Despawn is not looked at.
+/// Despawn a case's body: its answer, which a caller must not discard (scensim #399).
+fn despawn(c: &mut Client, handle: u32, timeout: Duration) -> Result<(), String> {
+    call(c, Q::Despawn(wire::Despawn { handle }), timeout).map(|_| ())
+}
+
+/// A case's result with its body's Despawn (scensim #399): the case's own failure first; a
+/// passing case whose Despawn failed fails, naming it. A Despawn left unanswered keeps the
+/// server busy, and the cases after it would time out behind it and take the blame.
 fn with_despawn(
     result: Result<String, String>,
-    _despawn: Result<(), String>,
+    despawn: Result<(), String>,
 ) -> Result<String, String> {
-    result
+    match (result, despawn) {
+        (result, Ok(())) => result,
+        (Ok(_), Err(e)) => Err(format!("its Despawn: {e}")),
+        (Err(r), Err(e)) => Err(format!("{r}; its Despawn: {e}")),
+    }
+}
+
+/// A body's Despawn after its case was reported: a failure is a check of its own, named after
+/// the case (scensim #399).
+fn despawn_after(c: &mut Client, r: &mut Report, case: &str, handle: u32, timeout: Duration) {
+    if let Err(e) = with_despawn(Ok(String::new()), despawn(c, handle, timeout)) {
+        r.check(&format!("{case}: its body is despawned"), Err(e));
+    }
 }
 
 /// A `SetDoor` and its `DoorReply` (scensim #387).
@@ -2006,7 +2037,7 @@ fn door_cases(c: &mut Client, r: &mut Report, offered: bool, ego: Option<u32>, a
             }],
         ),
     );
-    let _ = call(c, Q::Despawn(wire::Despawn { handle: car }), TIMEOUT);
+    despawn_after(c, r, "close it: as the open answered (DOORS)", car, TIMEOUT);
 }
 
 fn finish(mut c: Client, mut r: Report) -> ExitCode {
