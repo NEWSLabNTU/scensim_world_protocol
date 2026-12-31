@@ -1009,3 +1009,112 @@ fn a_door_request_must_name_a_door() {
     assert!(!r.ok && r.error.contains("door"), "{}", r.error);
     assert!(s.world.doors.is_empty());
 }
+
+// --- scensim #415: a Hello served after its client left ---------------------------------------
+//
+// These two tests reproduce #415 and assert the server's CURRENT behaviour, nothing more: they
+// encode no fix. A fix for #415 is expected to change what they assert; whoever lands one
+// rewrites them to the behaviour the chosen fix defines.
+
+/// #415 on the shell: a taking Hello from a client that is gone by the time the server reads it
+/// still makes that client the owner, and a probe from another client is told that dead owner.
+/// A taking Hello from that other client does replace it (the gone check of a taking Hello).
+#[test]
+fn issue_415_a_hello_served_after_its_client_left_still_takes_the_server_and_a_probe_reports_it() {
+    let mut s = shell(vec![]);
+    // Pid 999 is gone (`gone`): its Hello reached the server after it had given up and exited.
+    let r = hello(&mut s, 999, false);
+    assert!(r.ok, "{}", r.error);
+    assert_eq!(
+        s.owner().map(|o| o.pid),
+        Some(999),
+        "current: the late Hello takes the server"
+    );
+    // A probe-first client is told the dead client owns the server.
+    let r = hello(&mut s, 2, true);
+    assert!(r.ok, "{}", r.error);
+    let Some(wire::reply::Reply::Hello(h)) = r.reply else {
+        panic!("no hello reply");
+    };
+    assert_eq!(
+        h.owner.map(|o| o.pid),
+        Some(999),
+        "current: a probe reports the dead owner, with no gone or lease check"
+    );
+    // A taking Hello from the same client replaces the dead owner at once.
+    assert!(hello(&mut s, 2, false).ok);
+    assert_eq!(s.owner().map(|o| o.pid), Some(2));
+}
+
+/// The client whose process the loopback test below treats as gone: this test process.
+fn gone_is_me(c: &wire::ClientId) -> bool {
+    c.pid == std::process::id()
+}
+
+/// #415 over a real socket: `Client::hello` times out while the server is busy; the server then
+/// serves that Hello anyway and takes ownership for a client that is no longer listening, and a
+/// probe from another client reports it as the owner.
+#[test]
+fn issue_415_a_hello_that_timed_out_on_the_client_is_served_late_and_a_probe_reports_its_owner() {
+    use crate::world_client::{CallError, Client};
+    let ctx = zmq::Context::new();
+    let rep = ctx.socket(zmq::REP).unwrap();
+    rep.bind("tcp://127.0.0.1:*").unwrap();
+    let endpoint = rep.get_last_endpoint().unwrap().unwrap();
+    // The server: busy for 300 ms before it reads its first request (#415's 3.67 s, shortened),
+    // then serves two requests in order. Its lease is long, so only the gone check could free it.
+    let server = std::thread::spawn(move || {
+        let mut s = Shell::new(Fake::default()).with_lease(Duration::from_secs(60), gone_is_me);
+        let mut owners = Vec::new();
+        for i in 0..2 {
+            let req = rep.recv_bytes(0).unwrap();
+            if i == 0 {
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            let reply = s.handle(&req);
+            owners.push(s.owner().map(|o| o.pid));
+            rep.send(reply, 0).unwrap();
+        }
+        owners
+    });
+    // The client: a taking Hello with a 100 ms timeout, which runs out.
+    let mut c = Client::connect(&endpoint).unwrap();
+    let r = c.hello(false, Duration::from_millis(100));
+    assert!(matches!(r, Err(CallError::Timeout(_))), "{r:?}");
+    drop(c);
+    std::thread::sleep(Duration::from_millis(400));
+    // Another client (another host, so no pid check applies to it) probes.
+    let probe = ctx.socket(zmq::REQ).unwrap();
+    probe.set_rcvtimeo(2000).unwrap();
+    probe.connect(&endpoint).unwrap();
+    let bytes = wire::Request {
+        request: Some(wire::request::Request::Hello(wire::Hello {
+            protocol_version: PROTOCOL_VERSION,
+            probe: true,
+        })),
+        client: Some(wire::ClientId {
+            host: "elsewhere".into(),
+            pid: 2,
+            start_time: 2,
+        }),
+    }
+    .encode_to_vec();
+    probe.send(bytes, 0).unwrap();
+    let reply = wire::Reply::decode(probe.recv_bytes(0).unwrap().as_slice()).unwrap();
+    assert!(reply.ok, "{}", reply.error);
+    let Some(wire::reply::Reply::Hello(h)) = reply.reply else {
+        panic!("no hello reply");
+    };
+    let me = std::process::id();
+    assert_eq!(
+        h.owner.map(|o| o.pid),
+        Some(me),
+        "current: the timed-out client owns the server and the probe is told so"
+    );
+    let owners = server.join().unwrap();
+    assert_eq!(
+        owners,
+        vec![Some(me), Some(me)],
+        "current: the late Hello took the server"
+    );
+}
